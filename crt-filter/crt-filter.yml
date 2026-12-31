@@ -1,0 +1,8 @@
+name: CRT Filter
+description: Gives the whole screen a CRT look - glow, scanlines, RGB mask, vignette and flicker. Adjustable from a "CRT" button in the main menu (toggle with Ctrl+Alt+C).
+version: 0.2.0
+ui:
+  javascript:
+    - crt-filter.js
+  css:
+    - crt-filter.css
