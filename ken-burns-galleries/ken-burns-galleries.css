@@ -189,3 +189,9 @@
   background: rgba(0,0,0,.4); color: #cfe8ff; border-radius: 4px; padding: .5rem .7rem;
   font-size: .75rem; white-space: pre-wrap; word-break: break-all; max-height: 14rem; overflow: auto; user-select: text;
 }
+
+.kbg-handy-err {
+  position: absolute; left: 50%; bottom: 5.2rem; transform: translateX(-50%); z-index: 3;
+  max-width: 90%; background: rgba(160,30,30,.92); color: #fff; padding: .4rem .8rem;
+  border-radius: 6px; font-size: .85rem; cursor: pointer;
+}

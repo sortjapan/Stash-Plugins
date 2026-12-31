@@ -1,0 +1,11 @@
+{
+  "name": "stash-plugins",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Stash UI plugins + a generated plugin index",
+  "scripts": {
+    "release": "node scripts/release.mjs",
+    "release:nobuild": "node scripts/release.mjs --no-build",
+    "release:root": "node scripts/release.mjs --root"
+  }
+}

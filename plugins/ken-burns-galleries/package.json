@@ -1,0 +1,15 @@
+{
+  "name": "stash-plugin-ken-burns-galleries",
+  "version": "0.2.3",
+  "private": true,
+  "description": "Stash plugin: fullscreen photo slideshow of recently added galleries with Ken Burns / fade effects",
+  "scripts": {
+    "build": "rollup -c",
+    "dev": "rollup -c -w"
+  },
+  "devDependencies": {
+    "esbuild": "^0.21.5",
+    "rollup": "^4.18.0",
+    "rollup-plugin-esbuild": "^6.1.1"
+  }
+}

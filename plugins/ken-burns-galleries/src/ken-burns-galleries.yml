@@ -1,0 +1,13 @@
+name: Ken Burns Galleries
+description: Fullscreen photo slideshow of your galleries with Ken Burns pan/zoom, colour backgrounds, optional Handy 2 control with editable stroke curves, and a performer picker.
+version: 0.2.3
+ui:
+  javascript:
+    - ken-burns-galleries.js
+  css:
+    - ken-burns-galleries.css
+  # Needed for the Handy cloud API (the optional Handy control)
+  csp:
+    connect-src:
+      - https://www.handyfeeling.com
+      - https://*.handyfeeling.com

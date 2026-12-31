@@ -793,7 +793,7 @@
     rangeMax: 80,
     maxSpeed: 200,
     cyclesPerSlide: 4,
-    latencyMs: 600,
+    latencyMs: 900,
     mode: "fixed",
     every: 10,
     activeId: firstPatterns[0].id,
@@ -919,6 +919,7 @@
       this.tail = 0;
       this.counter = 0;
       this.lastSerial = -1;
+      this.failures = 0;
       this.pickIdx = -1;
       this.chain = Promise.resolve();
       this.listeners = /* @__PURE__ */ new Set();
@@ -956,6 +957,7 @@
     }
     /** Call when a slideshow starts. */
     begin() {
+      this.failures = 0;
       this.counter = 0;
       this.lastSerial = -1;
       this.pickIdx = -1;
@@ -975,6 +977,7 @@
     }
     /** Checks the key and the device (used by the "Connect" button). */
     connect() {
+      this.failures = 0;
       return this.enqueue(() => this.connectInner());
     }
     choosePattern(s) {
@@ -993,23 +996,25 @@
       }
       return list[this.pickIdx % list.length];
     }
+    /**
+     * Every slide starts a fresh HSP session: setup -> add points -> play. Stream
+     * time 0 is scheduled `lead` ms from now, so beat 1 of the curve lands just
+     * after the picture changes no matter how long the requests take (as long as
+     * they finish within `lead`).
+     */
     async plan(durationMs, pattern, cycles) {
       const s = handySettings.get();
       const api = this.getApi(s);
-      const fresh = !this.session;
-      if (fresh) {
-        await api.hspSetup();
-        this.t0 = api.serverNow();
-        this.tail = 0;
-        this.session = true;
-      }
-      const lead = Math.max(s.latencyMs, fresh ? 900 : 250);
-      const startMs = api.serverNow() - this.t0 + lead;
+      await api.hspSetup();
+      const lead = Math.max(s.latencyMs, 700);
+      this.t0 = api.serverNow() + lead;
+      this.tail = 0;
+      this.session = true;
       const range = Math.max(1, s.rangeMax - s.rangeMin);
       const requested = durationMs / Math.max(1, cycles);
       const cycleMs = Math.max(requested, minCycleMs(pattern, range, s.maxSpeed), 250);
       const pts = buildPoints(pattern, {
-        startMs,
+        startMs: 50,
         windowMs: durationMs + FADE_MS + 1e3,
         cycleMs,
         minPct: s.rangeMin,
@@ -1020,7 +1025,7 @@
         this.tail += chunk.length;
         await api.hspAdd(chunk, this.tail - 1, i === 0);
       }
-      if (fresh) await api.hspPlay(0, this.t0);
+      await api.hspPlay(0, this.t0);
       this.pattern = pattern.name;
       this.set("playing");
     }
@@ -1028,17 +1033,26 @@
     playSlide(durationMs, serial, finishing = false) {
       return this.enqueue(async () => {
         const s = handySettings.get();
-        if (!s.enabled || this.status === "error") return;
-        if (this.status === "off" || this.status === "connecting") await this.connectInner();
-        if (serial !== this.lastSerial) {
-          this.lastSerial = serial;
-          this.counter++;
-        }
-        const finish = finishing ? s.patterns.find((p) => p.id === s.finishPatternId) : void 0;
-        if (finish) {
-          await this.plan(durationMs, finish, s.finishCycles > 0 ? s.finishCycles : s.cyclesPerSlide);
-        } else {
-          await this.plan(durationMs, this.choosePattern(s), s.cyclesPerSlide);
+        if (!s.enabled) return;
+        if (this.status === "error" && this.failures >= 3) return;
+        try {
+          if (this.status === "off" || this.status === "connecting" || this.status === "error") {
+            await this.connectInner();
+          }
+          if (serial !== this.lastSerial) {
+            this.lastSerial = serial;
+            this.counter++;
+          }
+          const finish = finishing ? s.patterns.find((p) => p.id === s.finishPatternId) : void 0;
+          if (finish) {
+            await this.plan(durationMs, finish, s.finishCycles > 0 ? s.finishCycles : s.cyclesPerSlide);
+          } else {
+            await this.plan(durationMs, this.choosePattern(s), s.cyclesPerSlide);
+          }
+          this.failures = 0;
+        } catch (e) {
+          this.failures++;
+          throw e;
         }
       });
     }
@@ -1182,7 +1196,7 @@
     return /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("p", { className: "kbg-note" }, "Controls a Handy 2 through Handy's cloud (API v3). The slide change is beat 1 of the curve, which then repeats. Start with a small range and a low max speed."), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Connection"), /* @__PURE__ */ h(TextField, { label: "Application ID", value: s.appId, onChange: (v) => set({ appId: v.trim() }), placeholder: "from your Handy account (API key)" }), /* @__PURE__ */ h(TextField, { label: "Connection key", type: "password", value: s.connectionKey, onChange: (v) => set({ connectionKey: v.trim() }) }), /* @__PURE__ */ h("div", { className: "kbg-set-row kbg-set-actions" }, /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", onClick: useStashKey }, "Use the key from Stash"), /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", onClick: () => handy.connect() }, "Connect / test"), /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", onClick: async () => {
       setDiag("Running\u2026");
       setDiag((await handy.diagnose()).join("\n"));
-    } }, "Diagnose"), /* @__PURE__ */ h("span", { className: "kbg-dot kbg-dot-" + dot[st.status] }), /* @__PURE__ */ h("span", { className: "kbg-status" }, st.status, st.message ? ` - ${st.message}` : "")), keyMsg && /* @__PURE__ */ h("p", { className: "kbg-note" }, keyMsg), diag && /* @__PURE__ */ h("pre", { className: "kbg-diag" }, diag), /* @__PURE__ */ h(TextField, { label: "API address", value: s.apiBase, onChange: (v) => set({ apiBase: v.trim() }) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Motion"), /* @__PURE__ */ h(Check, { label: "Handy on during slideshows", checked: s.enabled, onChange: (v) => set({ enabled: v }) }), /* @__PURE__ */ h(Range, { label: "Lowest point", value: s.rangeMin, min: 0, max: 95, unit: "%", onChange: (v) => set({ rangeMin: Math.min(v, s.rangeMax - 5) }) }), /* @__PURE__ */ h(Range, { label: "Highest point", value: s.rangeMax, min: 5, max: 100, unit: "%", onChange: (v) => set({ rangeMax: Math.max(v, s.rangeMin + 5) }) }), /* @__PURE__ */ h(Range, { label: "Max speed", value: s.maxSpeed, min: 50, max: 400, step: 10, unit: "%/s", onChange: (v) => set({ maxSpeed: v }) }), /* @__PURE__ */ h(Range, { label: "Strokes per image", value: s.cyclesPerSlide, min: 1, max: 12, onChange: (v) => set({ cyclesPerSlide: v }) }), /* @__PURE__ */ h(Range, { label: "Sync delay", value: s.latencyMs, min: 250, max: 1500, step: 50, unit: " ms", onChange: (v) => set({ latencyMs: v }) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Curves"), /* @__PURE__ */ h(
+    } }, "Diagnose"), /* @__PURE__ */ h("span", { className: "kbg-dot kbg-dot-" + dot[st.status] }), /* @__PURE__ */ h("span", { className: "kbg-status" }, st.status, st.message ? ` - ${st.message}` : "")), keyMsg && /* @__PURE__ */ h("p", { className: "kbg-note" }, keyMsg), diag && /* @__PURE__ */ h("pre", { className: "kbg-diag" }, diag), /* @__PURE__ */ h(TextField, { label: "API address", value: s.apiBase, onChange: (v) => set({ apiBase: v.trim() }) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Motion"), /* @__PURE__ */ h(Check, { label: "Handy on during slideshows", checked: s.enabled, onChange: (v) => set({ enabled: v }) }), /* @__PURE__ */ h(Range, { label: "Lowest point", value: s.rangeMin, min: 0, max: 95, unit: "%", onChange: (v) => set({ rangeMin: Math.min(v, s.rangeMax - 5) }) }), /* @__PURE__ */ h(Range, { label: "Highest point", value: s.rangeMax, min: 5, max: 100, unit: "%", onChange: (v) => set({ rangeMax: Math.max(v, s.rangeMin + 5) }) }), /* @__PURE__ */ h(Range, { label: "Max speed", value: s.maxSpeed, min: 50, max: 400, step: 10, unit: "%/s", onChange: (v) => set({ maxSpeed: v }) }), /* @__PURE__ */ h(Range, { label: "Strokes per image", value: s.cyclesPerSlide, min: 1, max: 12, onChange: (v) => set({ cyclesPerSlide: v }) }), /* @__PURE__ */ h(Range, { label: "Sync delay", value: Math.max(700, s.latencyMs), min: 700, max: 2e3, step: 50, unit: " ms", onChange: (v) => set({ latencyMs: v }) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Curves"), /* @__PURE__ */ h(
       Select,
       {
         label: "Use",
@@ -1455,6 +1469,7 @@
         /* @__PURE__ */ h("span", { className: "kbg-dot kbg-dot-" + { off: "grey", connecting: "orange", ready: "green", playing: "green", error: "red" }[handyDot] }),
         "Handy"
       ), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Settings", onClick: () => setDialog("look") }, "\u2699")),
+      handyCfg.enabled && handyState.status === "error" && /* @__PURE__ */ h("div", { className: "kbg-handy-err", onClick: () => setDialog("handy") }, "Handy: ", handyState.message, " (click for settings)"),
       dialog !== null && /* @__PURE__ */ h(SettingsDialog, { initialTab: dialog, onClose: () => setDialog(null) })
     );
     const portal = window.PluginApi?.ReactDOM?.createPortal;
