@@ -138,11 +138,13 @@ function backgroundFor(s: Settings, colors: EdgeColors | null, fit: string, dim:
     : `linear-gradient(to bottom, ${css(colors.top)}, ${css(colors.bottom)})`;
 }
 
-function makeKb(o: KbOrient, fit: "cover" | "contain", zoomOutChance: number, dim: Dim | null, focus: Focus | null): Kb {
+function makeKb(o: KbOrient, fit: "cover" | "contain", zoomOutChance: number, tiltChance: number, dim: Dim | null, focus: Focus | null): Kb {
   const scrAspect = window.innerWidth / window.innerHeight;
-  const tilt = (o.tilt * Math.PI) / 180;
+  // Only some slides tilt, like only some zoom out
+  const maxTilt = Math.random() * 100 < tiltChance ? o.tilt : 0;
+  const tilt = (maxTilt * Math.PI) / 180;
   // Rotating a covering image exposes its corners, so zoom in a little more.
-  const rf = fit === "cover" && o.tilt > 0
+  const rf = fit === "cover" && maxTilt > 0
     ? Math.cos(tilt) + Math.sin(tilt) * Math.max(scrAspect, 1 / scrAspect)
     : 1;
 
@@ -174,7 +176,7 @@ function makeKb(o: KbOrient, fit: "cover" | "contain", zoomOutChance: number, di
     y0 *= 0.3;
   }
 
-  const t = () => rand(-o.tilt, o.tilt);
+  const t = () => rand(-maxTilt, maxTilt);
   return { s0, s1, x0, y0, x1, y1, r0: t(), r1: t() };
 }
 
@@ -187,7 +189,7 @@ export function buildSlide(serial: number, pos: number, total: number, url: stri
   return {
     serial, pos, url, fit, finishing,
     seconds: finishing ? s.finishing.duration : s.duration,
-    kb: makeKb(o, fit, s.zoomOutChance, dim, focus),
+    kb: makeKb(o, fit, s.zoomOutChance, s.tiltChance, dim, focus),
     bg: backgroundFor(s, info.colors, fit, dim),
     blur: s.background === "blur",
   };

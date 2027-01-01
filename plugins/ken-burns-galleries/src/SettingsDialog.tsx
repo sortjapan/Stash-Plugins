@@ -8,7 +8,7 @@ import { handySettings } from "./handy/settings";
 import { handy, useHandyStatus } from "./handy/controller";
 import { PRESETS, Pattern, makePattern } from "./handy/curves";
 
-export type Tab = "look" | "handy" | "patterns";
+export type Tab = "look" | "handy" | "patterns" | "keys";
 
 /* ------------------------------- Look tab ------------------------------- */
 
@@ -43,6 +43,7 @@ function LookTab() {
         <Select label="Effect" value={s.effect} onChange={(v) => set({ effect: v })}
           options={[{ value: "kenburns", label: "Ken Burns" }, { value: "fade", label: "Fade only" }]} />
         <Range label="Zoom-out chance" value={s.zoomOutChance} min={0} max={100} unit="%" onChange={(v) => set({ zoomOutChance: v })} />
+        <Range label="Tilt chance" value={s.tiltChance} min={0} max={100} unit="%" onChange={(v) => set({ tiltChance: v })} />
         <Check label="Shuffle" checked={s.shuffle} onChange={(v) => set({ shuffle: v })} />
       </div>
 
@@ -62,6 +63,20 @@ function LookTab() {
         {s.background === "color" && (
           <Range label="Brightness" value={s.bgBrightness} min={20} max={100} unit="%" onChange={(v) => set({ bgBrightness: v })} />
         )}
+      </div>
+
+      <div className="kbg-set-block">
+        <h4>Controls</h4>
+        <Select label="Show the controls" value={s.hud} onChange={(v) => set({ hud: v })}
+          options={[
+            { value: "edges", label: "When the mouse rests at the top/bottom edge" },
+            { value: "move", label: "Whenever the mouse moves" },
+            { value: "keys", label: "Only with the H key (or when paused)" },
+          ]} />
+        <Check label="Mouse to the left/right edge = previous/next" checked={s.edgeSwipe} onChange={(v) => set({ edgeSwipe: v })} />
+        <Check label="Hold the mouse button = o, draw circles = hearts" checked={s.gestures} onChange={(v) => set({ gestures: v })} />
+        <Range label="Hold for o" value={s.oHoldSeconds} min={2} max={10} unit=" s" onChange={(v) => set({ oHoldSeconds: v })} />
+        <Check label="Choose the next show after the last image" checked={s.endScreen} onChange={(v) => set({ endScreen: v })} />
       </div>
 
       <div className="kbg-set-block">
@@ -240,11 +255,54 @@ function PatternsTab() {
   );
 }
 
+/* -------------------------------- Keys tab -------------------------------- */
+
+const KEYS: [string, string][] = [
+  ["Space", "Pause / play"],
+  ["← / →", "Previous / next image"],
+  ["O", "Register an o on this image"],
+  ["1 – 5", "Rate this image with 1–5 hearts"],
+  ["0", "Remove the rating"],
+  ["H", "Show / hide the controls"],
+  ["S", "Settings"],
+  ["D", "Handy on / off"],
+  ["+ / −", "Longer / shorter time per image"],
+  ["?", "This list"],
+  ["Esc", "Close the dialog, then the slideshow"],
+  ["1 / 2 / 3, R", "On the end screen: pick a show / replay"],
+];
+
+function KeysTab() {
+  return (
+    <div>
+      <div className="kbg-set-block">
+        <h4>Keyboard</h4>
+        <table className="kbg-keys">
+          <tbody>
+            {KEYS.map(([k, d]) => <tr key={k}><td><kbd>{k}</kbd></td><td>{d}</td></tr>)}
+          </tbody>
+        </table>
+      </div>
+      <div className="kbg-set-block">
+        <h4>Mouse and touch</h4>
+        <table className="kbg-keys">
+          <tbody>
+            <tr><td><kbd>Hold</kbd></td><td>Hold the mouse button still until the champagne bar is full: an o is registered</td></tr>
+            <tr><td><kbd>Circles</kbd></td><td>Hold the button and draw circles: the longer you go, the more hearts; let go to set the rating</td></tr>
+            <tr><td><kbd>Edges</kbd></td><td>Move the mouse to the left / right edge for previous / next</td></tr>
+            <tr><td><kbd>Swipe</kbd></td><td>On touch: swipe left / right. Tap to show the controls</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 /* --------------------------------- Dialog --------------------------------- */
 
 export function SettingsDialog({ onClose, initialTab = "look" }: { onClose: () => void; initialTab?: Tab }) {
   const [tab, setTab] = useState<Tab>(initialTab);
-  const tabs: [Tab, string][] = [["look", "Look"], ["handy", "Handy"], ["patterns", "Curves"]];
+  const tabs: [Tab, string][] = [["look", "Look"], ["handy", "Handy"], ["patterns", "Curves"], ["keys", "Keys"]];
 
   return (
     <div className="kbg-dialog-back" onMouseDown={onClose}>
@@ -261,6 +319,7 @@ export function SettingsDialog({ onClose, initialTab = "look" }: { onClose: () =
           {tab === "look" && <LookTab />}
           {tab === "handy" && <HandyTab goPatterns={() => setTab("patterns")} />}
           {tab === "patterns" && <PatternsTab />}
+          {tab === "keys" && <KeysTab />}
         </div>
       </div>
     </div>

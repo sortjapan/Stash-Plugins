@@ -18,6 +18,12 @@ export interface Settings {
   background: "black" | "color" | "blur";
   bgBrightness: number; // % for the colour background
   faceZoom: boolean;
+  tiltChance: number; // % of slides that tilt at all
+  oHoldSeconds: number; // hold the mouse button this long to register an "o"
+  hud: "edges" | "move" | "keys"; // when the controls show up
+  edgeSwipe: boolean; // move the mouse to the left/right edge = previous/next
+  gestures: boolean; // hold = o, draw circles = hearts
+  endScreen: boolean; // after the last image: pick the next show
   finishing: {
     enabled: boolean;
     percent: number; // last N% of the gallery
@@ -35,6 +41,12 @@ export const DEFAULT_SETTINGS: Settings = {
   background: "color",
   bgBrightness: 55,
   faceZoom: false,
+  tiltChance: 60,
+  oHoldSeconds: 5,
+  hud: "edges",
+  edgeSwipe: true,
+  gestures: true,
+  endScreen: true,
   finishing: { enabled: false, percent: 15, duration: 5 },
 };
 

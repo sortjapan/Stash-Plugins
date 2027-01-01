@@ -3,14 +3,14 @@
   metadata:
     description: "Gives the whole screen a CRT look - glow, scanlines, RGB mask, vignette and flicker. Adjustable from a \"CRT\" button in the main menu (toggle with Ctrl+Alt+C)."
   version: "0.2.0"
-  date: 2026-12-31 00:44:43
+  date: 2027-01-01 06:29:04
   path: crt-filter.zip
   sha256: 15e086ff91496eafcc8385da5888bdb431e4e9c8abf371042796decb7a669545
 - id: ken-burns-galleries
   name: "Ken Burns Galleries"
   metadata:
-    description: "Fullscreen photo slideshow of your galleries with Ken Burns pan/zoom, colour backgrounds, optional Handy 2 control with editable stroke curves, and a performer picker."
-  version: "0.2.3"
-  date: 2026-12-31 00:44:43
+    description: "Fullscreen photo slideshows of your galleries with Ken Burns effects, colour backgrounds, image ratings and o-counter (hold the mouse or draw circles), a \"choose next show\" end screen, a performer picker, and optional Handy 2 control with editable stroke curves."
+  version: "0.3.0"
+  date: 2027-01-01 06:29:04
   path: ken-burns-galleries.zip
-  sha256: f84c767d4778fc6144f69ac8c4aaea1672a417332136861571bb3d97bcb7a104
+  sha256: 82ebc37345ca2cd7287ea89ff2fad373aab1430be39632dd2f2ab81ea82d9514

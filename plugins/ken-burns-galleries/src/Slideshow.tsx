@@ -1,10 +1,13 @@
 import { h, useState, useEffect, useRef, useMemo, useCallback } from "./react";
-import { fetchGalleryImages } from "./api";
+import { fetchGalleryImages, incrementImageO, setImageRating } from "./api";
 import { FADE_MS } from "./constants";
 import { galleryTitle } from "./helpers";
 import { ActiveSlide, buildSlide, loadInfo } from "./kenburns";
 import { Settings, settingsStore } from "./settings";
 import { SettingsDialog, Tab } from "./SettingsDialog";
+import { useGestures } from "./gestures";
+import { ChampagneBar, HeartsMeter, OBurst, Toast, heartsText } from "./fx";
+import { NextShow } from "./NextShow";
 import { handy, useHandyStatus } from "./handy/controller";
 import { handySettings } from "./handy/settings";
 import type { Gallery, SlideImage } from "./types";
@@ -58,8 +61,13 @@ interface Props {
   onClose: () => void;
 }
 
+interface Meta { rating: number | null; o: number }
+const EDGE_PX = 36; // mouse this close to the left/right edge = previous/next
+const DWELL_MS = 700; // rest at the top/bottom edge this long to show the controls
+
 export function Slideshow({ gallery, onClose }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const [active, setActive] = useState<Gallery>(gallery);
   const [images, setImages] = useState<SlideImage[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const settings = settingsStore.use();
@@ -68,35 +76,51 @@ export function Slideshow({ gallery, onClose }: Props) {
   const [cur, setCur] = useState<ActiveSlide | null>(null);
   const [prev, setPrev] = useState<ActiveSlide | null>(null);
   const [paused, setPaused] = useState(false);
-  const [uiVisible, setUiVisible] = useState(true);
+  const [uiVisible, setUiVisible] = useState(false);
+  const [pinned, setPinned] = useState(false);
   const [dialog, setDialog] = useState<Tab | null>(null);
+  const [ended, setEnded] = useState(false);
+  const [meta, setMeta] = useState<Record<string, Meta>>({});
+  const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null);
+  const [burst, setBurst] = useState(0);
 
   const curRef = useRef<ActiveSlide | null>(null);
   curRef.current = cur;
+  const activeRef = useRef(active.id);
   const busy = useRef(false);
   const serial = useRef(0);
+  const seen = useRef(new Set<string>());
   const hideTimer = useRef<number | undefined>(undefined);
+  const dwellTimer = useRef<number | undefined>(undefined);
+  const toastTimer = useRef<number | undefined>(undefined);
+  const overBar = useRef(false);
+  const armed = useRef(true);
+  const lastEdge = useRef(0);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  const touchX = useRef<number | null>(null);
 
-  // The slideshow stands still while the settings dialog is open.
-  const halted = paused || dialog !== null;
-
-  // --- Load images -------------------------------------------------------
+  // --- Load the gallery (again when "next show" switches to another one) ----
   useEffect(() => {
     let cancelled = false;
-    fetchGalleryImages(gallery.id)
+    activeRef.current = active.id;
+    seen.current.add(active.id);
+    setImages(null); setError(null); setCur(null); setPrev(null);
+    curRef.current = null;
+    busy.current = false;
+    setEnded(false); setMeta({});
+    handy.begin();
+    fetchGalleryImages(active.id)
       .then((imgs) => {
         if (cancelled) return;
         if (!imgs.length) setError("This gallery has no images.");
+        setMeta(Object.fromEntries(imgs.map((i) => [i.id, { rating: i.rating100, o: i.o_counter }])));
         setImages(imgs);
       })
       .catch((e) => !cancelled && setError(String(e?.message ?? e)));
     return () => {
       cancelled = true;
     };
-  }, [gallery.id]);
+  }, [active.id]);
 
   const order = useMemo(
     () => (images ? makeOrder(images.length, settings.shuffle) : []),
@@ -108,10 +132,12 @@ export function Slideshow({ gallery, onClose }: Props) {
     async (pos: number) => {
       if (busy.current || !images || !order.length) return;
       busy.current = true;
+      const forGallery = activeRef.current;
       try {
         const url = images[order[pos]].url;
         const faces = settingsStore.get().faceZoom;
         const info = await loadInfo(url, faces); // wait until decoded -> no flicker
+        if (activeRef.current !== forGallery) return; // switched gallery meanwhile
         setPrev(curRef.current);
         setCur(buildSlide(++serial.current, pos, order.length, url, info, settingsStore.get()));
         loadInfo(images[order[(pos + 1) % order.length]].url, faces); // warm up next
@@ -132,16 +158,92 @@ export function Slideshow({ gallery, onClose }: Props) {
     [order, show]
   );
 
+  /** Next image; after the last one comes the "choose next show" screen. */
+  const goNext = useCallback(() => {
+    const n = order.length;
+    const c = curRef.current;
+    if (n && c && c.pos === n - 1 && settingsStore.get().endScreen) setEnded(true);
+    else step(1);
+  }, [order, step]);
+  const goPrev = useCallback(() => step(-1), [step]);
+
   useEffect(() => {
     if (images && order.length && !curRef.current) show(0);
   }, [images, order, show]);
 
-  // Auto-advance
+  // --- "o" and ratings -----------------------------------------------------
+  const currentImage = (): SlideImage | null =>
+    images && curRef.current && order.length ? images[order[curRef.current.pos]] : null;
+
+  const say = (text: string, isError = false) => {
+    setToast({ text, error: isError });
+    clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), isError ? 4000 : 1800);
+  };
+
+  const addO = async () => {
+    const img = currentImage();
+    if (!img) return;
+    setBurst((n: number) => n + 1); // celebrate right away, save in the background
+    try {
+      const n = await incrementImageO(img.id);
+      setMeta((m: Record<string, Meta>) => ({ ...m, [img.id]: { rating: m[img.id]?.rating ?? null, o: n } }));
+      say(`O registered (${n})`);
+    } catch (e: any) {
+      say("Could not save the o: " + String(e?.message ?? e), true);
+    }
+  };
+
+  const rate = async (hearts: number) => {
+    const img = currentImage();
+    if (!img) return;
+    const rating = hearts > 0 ? Math.min(5, hearts) * 20 : null;
+    setMeta((m: Record<string, Meta>) => ({ ...m, [img.id]: { rating, o: m[img.id]?.o ?? 0 } }));
+    say(rating ? heartsText(rating) : "Rating removed");
+    try {
+      await setImageRating(img.id, rating);
+    } catch (e: any) {
+      say("Could not save the rating: " + String(e?.message ?? e), true);
+    }
+  };
+
+  // --- Controls: when they show up ------------------------------------------
+  const poke = useCallback(() => {
+    setUiVisible(true);
+    clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => {
+      if (overBar.current) poke();
+      else setUiVisible(false);
+    }, 2500);
+  }, []);
+  useEffect(() => () => {
+    clearTimeout(hideTimer.current);
+    clearTimeout(dwellTimer.current);
+    clearTimeout(toastTimer.current);
+  }, []);
+
+  // --- Gestures: hold = o, circles = hearts, swipe = previous/next --------------
+  const gestures = useGestures({
+    enabled: settings.gestures && !!cur && dialog === null && !ended,
+    holdMs: settings.oHoldSeconds * 1000,
+    onO: addO,
+    onRate: rate,
+    onSwipe: (dir: 1 | -1) => (dir > 0 ? goNext() : goPrev()),
+    onTap: () => (uiVisible ? setUiVisible(false) : poke()),
+  });
+  const gv = gestures.view;
+
+  const timerHalted = paused || dialog !== null || ended || gv.active;
+  const handyHalted = paused || dialog !== null || ended;
+  const hudVisible = !ended && (uiVisible || pinned || paused || dialog !== null);
+
+  // Auto-advance (waits while you hold, draw, rate, or the dialog is open)
   useEffect(() => {
-    if (!cur || halted || order.length < 2) return;
-    const t = window.setTimeout(() => step(1), cur.seconds * 1000);
+    if (!cur || timerHalted) return;
+    if (order.length < 2 && !settings.endScreen) return;
+    const t = window.setTimeout(() => goNext(), cur.seconds * 1000);
     return () => clearTimeout(t);
-  }, [cur, halted, order, step]);
+  }, [cur, timerHalted, order, goNext, settings.endScreen]);
 
   useEffect(() => {
     if (!prev) return;
@@ -150,21 +252,18 @@ export function Slideshow({ gallery, onClose }: Props) {
   }, [prev]);
 
   // --- Handy: every new slide is beat 1 of the curve ------------------------
-  useEffect(() => {
-    handy.begin();
-    return () => {
-      handy.pause();
-    };
+  useEffect(() => () => {
+    handy.pause();
   }, []);
 
   useEffect(() => {
     if (!cur) return;
-    if (halted || !handyCfg.enabled) {
+    if (handyHalted || !handyCfg.enabled) {
       handy.pause();
       return;
     }
     handy.playSlide(cur.seconds * 1000, cur.serial, cur.finishing);
-  }, [cur?.serial, halted, handyCfg.enabled]);
+  }, [cur?.serial, handyHalted, handyCfg.enabled, gestures.endTick]);
 
   // --- Fullscreen + wake lock -------------------------------------------
   useEffect(() => {
@@ -182,39 +281,65 @@ export function Slideshow({ gallery, onClose }: Props) {
     };
   }, []);
 
-  // --- UI auto-hide ------------------------------------------------------
-  const poke = useCallback(() => {
-    setUiVisible(true);
-    clearTimeout(hideTimer.current);
-    hideTimer.current = window.setTimeout(() => setUiVisible(false), 2500);
-  }, []);
-  useEffect(() => {
-    poke();
-    return () => clearTimeout(hideTimer.current);
-  }, [poke]);
-
   // --- Keyboard ----------------------------------------------------------
+  const DURATIONS = [3, 5, 8, 12, 20, 30];
+  const act = useRef<any>({});
+  act.current = { dialog, ended, goNext, goPrev, addO, rate, poke };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const a = act.current;
       if (e.key === "Escape") {
-        // Esc closes the dialog first, then the slideshow
-        if (dialog !== null) setDialog(null);
+        if (a.dialog !== null) setDialog(null);
         else onCloseRef.current();
         return;
       }
       const el = e.target as HTMLElement;
-      if (dialog !== null || ["INPUT", "SELECT", "TEXTAREA", "CANVAS"].includes(el?.tagName)) return;
-      switch (e.key) {
-        case "ArrowRight": step(1); break;
-        case "ArrowLeft": step(-1); break;
-        case " ": setPaused((p) => !p); e.preventDefault(); break;
-        default: return;
-      }
-      poke();
+      if (a.dialog !== null || a.ended || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (["INPUT", "SELECT", "TEXTAREA", "CANVAS"].includes(el?.tagName)) return;
+      const k = e.key.toLowerCase();
+      if (k === "arrowright") a.goNext();
+      else if (k === "arrowleft") a.goPrev();
+      else if (k === " ") { setPaused((p: boolean) => !p); e.preventDefault(); }
+      else if (k === "o") a.addO();
+      else if (/^[0-5]$/.test(k)) a.rate(Number(k));
+      else if (k === "h") setPinned((p: boolean) => !p);
+      else if (k === "s") setDialog("look");
+      else if (k === "?") setDialog("keys");
+      else if (k === "d") handySettings.patch({ enabled: !handySettings.get().enabled });
+      else if (k === "+" || k === "=" || k === "-") {
+        const cur = settingsStore.get().duration;
+        const i = DURATIONS.indexOf(cur);
+        const next = k === "-" ? DURATIONS[Math.max(0, (i < 0 ? 2 : i) - 1)] : DURATIONS[Math.min(DURATIONS.length - 1, (i < 0 ? 2 : i) + 1)];
+        settingsStore.patch({ duration: next });
+        say(`${next} s per image`);
+      } else return;
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [step, poke, dialog]);
+  }, []);
+
+  // --- Mouse without a button: edge swipe and edge-dwell for the controls ----------
+  const hover = (e: any) => {
+    if (e.pointerType !== "mouse" || dialog !== null || ended) return;
+    const W = window.innerWidth, H = window.innerHeight, x = e.clientX, y = e.clientY;
+    const s = settingsStore.get();
+
+    if (s.hud === "move") poke();
+    else if (s.hud === "edges") {
+      const atEdge = y < 40 || y > H - 40;
+      if (atEdge && !dwellTimer.current) dwellTimer.current = window.setTimeout(() => { dwellTimer.current = undefined; poke(); }, DWELL_MS);
+      else if (!atEdge && dwellTimer.current) { clearTimeout(dwellTimer.current); dwellTimer.current = undefined; }
+    }
+
+    if (s.edgeSwipe) {
+      const now = Date.now();
+      if (armed.current && now - lastEdge.current > 700) {
+        if (x > W - EDGE_PX) { armed.current = false; lastEdge.current = now; goNext(); }
+        else if (x < EDGE_PX) { armed.current = false; lastEdge.current = now; goPrev(); }
+      }
+      if (x > 140 && x < W - 140) armed.current = true; // must leave the edge before it fires again
+    }
+  };
 
   const toggleHandy = () => {
     if (!handyCfg.appId || !handyCfg.connectionKey) setDialog("handy");
@@ -224,44 +349,59 @@ export function Slideshow({ gallery, onClose }: Props) {
   // --- Render ------------------------------------------------------------
   const slides = [prev, cur].filter(Boolean) as ActiveSlide[]; // keyed -> DOM of cur survives becoming prev
   const total = images?.length ?? 0;
+  const img = images && cur && order.length ? images[order[cur.pos]] : null;
+  const m = img ? meta[img.id] : undefined;
   const position = cur && order.length ? order[cur.pos] + 1 : 0;
   const handyDot = !handyCfg.enabled ? "off" : handyState.status;
+  const dots: Record<string, string> = { off: "grey", connecting: "orange", ready: "green", playing: "green", error: "red" };
 
   const node = (
     <div
       ref={rootRef}
-      className={"kbg-overlay" + (uiVisible || halted ? " kbg-ui" : "")}
-      onMouseMove={poke}
-      onTouchStart={(e: any) => { touchX.current = e.touches[0].clientX; }}
-      onTouchEnd={(e: any) => {
-        const start = touchX.current;
-        touchX.current = null;
-        if (start == null || dialog !== null) return;
-        const dx = e.changedTouches[0].clientX - start;
-        if (Math.abs(dx) > 50) step(dx < 0 ? 1 : -1);
-        else poke();
+      className={"kbg-overlay" + (hudVisible ? " kbg-ui" : "") + (gv.active ? " kbg-dragging" : "") + (ended ? " kbg-ended" : "")}
+      onPointerDown={gestures.handlers.onPointerDown}
+      onPointerMove={(e: any) => {
+        if (!gestures.handlers.onPointerMove(e)) hover(e);
       }}
+      onPointerUp={gestures.handlers.onPointerUp}
+      onPointerCancel={gestures.handlers.onPointerCancel}
     >
       {slides.map((s) => (
-        <SlideView key={s.serial} slide={s} leaving={!cur || s.serial !== cur.serial} settings={settings} paused={halted} />
+        <SlideView key={s.serial} slide={s} leaving={!cur || s.serial !== cur.serial} settings={settings} paused={timerHalted} />
       ))}
 
       {!cur && !error && <div className="kbg-msg">Loading…</div>}
       {error && <div className="kbg-msg">{error}</div>}
 
-      <div className="kbg-bar kbg-top">
-        <div className="kbg-title">{galleryTitle(gallery)}</div>
+      <OBurst serial={burst} slide={cur} />
+      {gv.oProgress !== null && <ChampagneBar progress={gv.oProgress} done={gv.oDone} />}
+      {gv.circling && <HeartsMeter revs={gv.revs} />}
+      {toast && <Toast text={toast.text} error={toast.error} />}
+
+      <div className="kbg-bar kbg-top" onPointerEnter={() => { overBar.current = true; }} onPointerLeave={() => { overBar.current = false; }}>
+        <div className="kbg-title">{galleryTitle(active)}</div>
         {cur?.finishing && <div className="kbg-finish">Finishing</div>}
+        <div className="kbg-imgmeta">
+          <span className="kbg-hearts-row" title="Rate this image (keys 1-5)">
+            {[1, 2, 3, 4, 5].map((n) => (
+              <button key={n} className={"kbg-heartbtn" + ((m?.rating ?? 0) >= n * 20 ? " kbg-heartbtn-on" : "")}
+                onClick={() => rate((m?.rating ?? 0) === n * 20 ? 0 : n)}>♥</button>
+            ))}
+          </span>
+          <button className="kbg-obtn" title="Register an o (key O, or hold the mouse button)" onClick={() => addO()}>
+            O{m && m.o > 0 ? ` ${m.o}` : ""}
+          </button>
+        </div>
         <div className="kbg-counter">{position} / {total}</div>
         <button className="kbg-btn" title="Close (Esc)" onClick={() => onClose()}>✕</button>
       </div>
 
-      <div className="kbg-bar kbg-bottom">
-        <button className="kbg-btn" title="Previous (←)" onClick={() => step(-1)}>‹</button>
-        <button className="kbg-btn" title="Play/Pause (Space)" onClick={() => setPaused((p) => !p)}>
+      <div className="kbg-bar kbg-bottom" onPointerEnter={() => { overBar.current = true; }} onPointerLeave={() => { overBar.current = false; }}>
+        <button className="kbg-btn" title="Previous (←)" onClick={() => goPrev()}>‹</button>
+        <button className="kbg-btn" title="Play/Pause (Space)" onClick={() => setPaused((p: boolean) => !p)}>
           {paused ? "▶" : "❚❚"}
         </button>
-        <button className="kbg-btn" title="Next (→)" onClick={() => step(1)}>›</button>
+        <button className="kbg-btn" title="Next (→)" onClick={() => goNext()}>›</button>
 
         <span className="kbg-spacer" />
 
@@ -277,19 +417,35 @@ export function Slideshow({ gallery, onClose }: Props) {
         </label>
         <button
           className="kbg-btn kbg-btn-wide"
-          title={handyState.message || `Handy: ${handyDot}` + (handyState.pattern && handyDot === "playing" ? ` (${handyState.pattern})` : "")}
+          title={handyState.message || `Handy: ${handyDot}` + (handyState.pattern && handyDot === "playing" ? ` (${handyState.pattern})` : "") + " (key D)"}
           onClick={toggleHandy}
         >
-          <span className={"kbg-dot kbg-dot-" + ({ off: "grey", connecting: "orange", ready: "green", playing: "green", error: "red" } as any)[handyDot]} />
+          <span className={"kbg-dot kbg-dot-" + dots[handyDot]} />
           Handy
         </button>
-        <button className="kbg-btn" title="Settings" onClick={() => setDialog("look")}>⚙</button>
+        <button className="kbg-btn" title="Settings (S) - keys: ?" onClick={() => setDialog("look")}>⚙</button>
       </div>
 
       {handyCfg.enabled && handyState.status === "error" && (
         <div className="kbg-handy-err" onClick={() => setDialog("handy")}>
           Handy: {handyState.message} (click for settings)
         </div>
+      )}
+
+      {ended && (
+        <NextShow
+          gallery={active}
+          seen={seen.current}
+          onPick={(g: Gallery) => setActive(g)}
+          onReplay={() => {
+            setEnded(false); setCur(null); setPrev(null);
+            curRef.current = null;
+            busy.current = false;
+            handy.begin();
+            show(0);
+          }}
+          onClose={() => onClose()}
+        />
       )}
 
       {dialog !== null && <SettingsDialog initialTab={dialog} onClose={() => setDialog(null)} />}

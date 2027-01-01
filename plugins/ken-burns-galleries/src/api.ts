@@ -1,6 +1,6 @@
 import type { Gallery, GalleryPage, Performer, SlideImage } from "./types";
 
-async function gql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
+export async function gql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
   const url = new URL("graphql", document.baseURI).toString();
   const res = await fetch(url, {
     method: "POST",
@@ -122,16 +122,21 @@ const GALLERY_IMAGES = `
       filter: { per_page: -1, sort: "path", direction: ASC }
       image_filter: { galleries: { value: [$id], modifier: INCLUDES_ALL } }
     ) {
-      images { id paths { image } }
+      images { id rating100 o_counter paths { image } }
     }
   }
 `;
 
 export async function fetchGalleryImages(galleryId: string): Promise<SlideImage[]> {
   const data = await gql<{
-    findImages: { images: { id: string; paths: { image: string } }[] };
+    findImages: { images: { id: string; rating100: number | null; o_counter: number | null; paths: { image: string } }[] };
   }>(GALLERY_IMAGES, { id: galleryId });
-  return data.findImages.images.map((i) => ({ id: i.id, url: i.paths.image }));
+  return data.findImages.images.map((i) => ({
+    id: i.id,
+    url: i.paths.image,
+    rating100: i.rating100,
+    o_counter: i.o_counter ?? 0,
+  }));
 }
 
 /* --------------------------- Stash configuration --------------------------- */
@@ -238,4 +243,28 @@ export async function fetchPickerPerformers(
     }
   }
   return out;
+}
+
+/* ------------------------------ Rating and "o" ------------------------------ */
+
+/** Sets (or, with null, clears) the rating of one image. rating100: 20 = one heart. */
+export async function setImageRating(id: string, rating100: number | null): Promise<void> {
+  await gql(`mutation KbgRate($input: ImageUpdateInput!) { imageUpdate(input: $input) { id } }`, {
+    input: { id, rating100 },
+  });
+}
+
+/** Adds one "o" to an image and returns the new count. Tries the names used by different Stash versions. */
+export async function incrementImageO(id: string): Promise<number> {
+  try {
+    const d = await gql<{ imageIncrementO: number }>(`mutation KbgO($id: ID!) { imageIncrementO(id: $id) }`, { id });
+    return d.imageIncrementO;
+  } catch (first) {
+    try {
+      const d = await gql<{ imageAddO: { count: number } }>(`mutation KbgO2($id: ID!) { imageAddO(id: $id) { count } }`, { id });
+      return d.imageAddO.count;
+    } catch {
+      throw first;
+    }
+  }
 }

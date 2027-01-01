@@ -99,13 +99,18 @@
       filter: { per_page: -1, sort: "path", direction: ASC }
       image_filter: { galleries: { value: [$id], modifier: INCLUDES_ALL } }
     ) {
-      images { id paths { image } }
+      images { id rating100 o_counter paths { image } }
     }
   }
 `;
   async function fetchGalleryImages(galleryId) {
     const data = await gql(GALLERY_IMAGES, { id: galleryId });
-    return data.findImages.images.map((i) => ({ id: i.id, url: i.paths.image }));
+    return data.findImages.images.map((i) => ({
+      id: i.id,
+      url: i.paths.image,
+      rating100: i.rating100,
+      o_counter: i.o_counter ?? 0
+    }));
   }
   async function fetchStashHandyKey() {
     const data = await gql(
@@ -182,6 +187,24 @@
     }
     return out;
   }
+  async function setImageRating(id, rating100) {
+    await gql(`mutation KbgRate($input: ImageUpdateInput!) { imageUpdate(input: $input) { id } }`, {
+      input: { id, rating100 }
+    });
+  }
+  async function incrementImageO(id) {
+    try {
+      const d = await gql(`mutation KbgO($id: ID!) { imageIncrementO(id: $id) }`, { id });
+      return d.imageIncrementO;
+    } catch (first) {
+      try {
+        const d = await gql(`mutation KbgO2($id: ID!) { imageAddO(id: $id) { count } }`, { id });
+        return d.imageAddO.count;
+      } catch {
+        throw first;
+      }
+    }
+  }
 
   const base = (p) => p ? p.split(/[\\/]/).filter(Boolean).pop() : void 0;
   function galleryTitle(g) {
@@ -201,7 +224,7 @@
   }
 
   const PREF_KEY = "kbg:picker";
-  const firstName = (name) => name.trim().split(/\s+/)[0] || name;
+  const firstName$1 = (name) => name.trim().split(/\s+/)[0] || name;
   function loadPrefs() {
     try {
       const p = JSON.parse(localStorage.getItem(PREF_KEY) || "{}");
@@ -266,7 +289,7 @@
       io.observe(el);
       return () => io.disconnect();
     }, [loadMore, items.length, done]);
-    return /* @__PURE__ */ h("div", { className: "kbg-picker" }, /* @__PURE__ */ h("div", { className: "kbg-perf-scroll", ref: scroller }, /* @__PURE__ */ h("div", { className: "kbg-perf-grid" }, items.map((p) => /* @__PURE__ */ h(AppLink, { key: p.id, to: `${ROUTE}?performer=${p.id}`, className: "kbg-perf" }, /* @__PURE__ */ h("img", { src: p.image_path ?? "", alt: "", loading: "lazy" }), /* @__PURE__ */ h("span", null, firstName(p.name))))), !done && /* @__PURE__ */ h("div", { ref: sentinel, className: "kbg-perf-more" }, "Loading\u2026"), done && !items.length && !error && /* @__PURE__ */ h("p", { className: "kbg-note" }, "No performers with galleries found."), error && /* @__PURE__ */ h("p", { className: "kbg-error" }, error)), /* @__PURE__ */ h("div", { className: "kbg-picker-controls" }, /* @__PURE__ */ h("label", null, "Sort by", /* @__PURE__ */ h("select", { value: sortId, onChange: (e) => setSortId(e.target.value) }, PICKER_SORTS.map((s) => /* @__PURE__ */ h("option", { key: s.id, value: s.id }, s.label)))), /* @__PURE__ */ h("label", null, "Show", /* @__PURE__ */ h("select", { value: hideMale ? "nomen" : "all", onChange: (e) => setHideMale(e.target.value === "nomen") }, /* @__PURE__ */ h("option", { value: "all" }, "Everyone"), /* @__PURE__ */ h("option", { value: "nomen" }, "Hide men")))));
+    return /* @__PURE__ */ h("div", { className: "kbg-picker" }, /* @__PURE__ */ h("div", { className: "kbg-perf-scroll", ref: scroller }, /* @__PURE__ */ h("div", { className: "kbg-perf-grid" }, items.map((p) => /* @__PURE__ */ h(AppLink, { key: p.id, to: `${ROUTE}?performer=${p.id}`, className: "kbg-perf" }, /* @__PURE__ */ h("img", { src: p.image_path ?? "", alt: "", loading: "lazy" }), /* @__PURE__ */ h("span", null, firstName$1(p.name))))), !done && /* @__PURE__ */ h("div", { ref: sentinel, className: "kbg-perf-more" }, "Loading\u2026"), done && !items.length && !error && /* @__PURE__ */ h("p", { className: "kbg-note" }, "No performers with galleries found."), error && /* @__PURE__ */ h("p", { className: "kbg-error" }, error)), /* @__PURE__ */ h("div", { className: "kbg-picker-controls" }, /* @__PURE__ */ h("label", null, "Sort by", /* @__PURE__ */ h("select", { value: sortId, onChange: (e) => setSortId(e.target.value) }, PICKER_SORTS.map((s) => /* @__PURE__ */ h("option", { key: s.id, value: s.id }, s.label)))), /* @__PURE__ */ h("label", null, "Show", /* @__PURE__ */ h("select", { value: hideMale ? "nomen" : "all", onChange: (e) => setHideMale(e.target.value === "nomen") }, /* @__PURE__ */ h("option", { value: "all" }, "Everyone"), /* @__PURE__ */ h("option", { value: "nomen" }, "Hide men")))));
   }
 
   function Range({ label, value, min, max, step = 1, unit = "", onChange }) {
@@ -664,10 +687,11 @@
     const sideBars = fit === "contain" && !!dim && dim.w / dim.h < window.innerWidth / window.innerHeight;
     return sideBars ? `linear-gradient(to right, ${css(colors.left)}, ${css(colors.right)})` : `linear-gradient(to bottom, ${css(colors.top)}, ${css(colors.bottom)})`;
   }
-  function makeKb(o, fit, zoomOutChance, dim, focus) {
+  function makeKb(o, fit, zoomOutChance, tiltChance, dim, focus) {
     const scrAspect = window.innerWidth / window.innerHeight;
-    const tilt = o.tilt * Math.PI / 180;
-    const rf = fit === "cover" && o.tilt > 0 ? Math.cos(tilt) + Math.sin(tilt) * Math.max(scrAspect, 1 / scrAspect) : 1;
+    const maxTilt = Math.random() * 100 < tiltChance ? o.tilt : 0;
+    const tilt = maxTilt * Math.PI / 180;
+    const rf = fit === "cover" && maxTilt > 0 ? Math.cos(tilt) + Math.sin(tilt) * Math.max(scrAspect, 1 / scrAspect) : 1;
     const lo = Math.max(1, o.zoomMin);
     const hi = Math.max(lo, o.zoomMax);
     const far = hi > lo ? rand(lo + (hi - lo) * 0.6, hi) : lo;
@@ -694,7 +718,7 @@
       x0 *= 0.3;
       y0 *= 0.3;
     }
-    const t = () => rand(-o.tilt, o.tilt);
+    const t = () => rand(-maxTilt, maxTilt);
     return { s0, s1, x0, y0, x1, y1, r0: t(), r1: t() };
   }
   function buildSlide(serial, pos, total, url, info, s) {
@@ -710,7 +734,7 @@
       fit,
       finishing,
       seconds: finishing ? s.finishing.duration : s.duration,
-      kb: makeKb(o, fit, s.zoomOutChance, dim, focus),
+      kb: makeKb(o, fit, s.zoomOutChance, s.tiltChance, dim, focus),
       bg: backgroundFor(s, info.colors, fit, dim),
       blur: s.background === "blur"
     };
@@ -779,6 +803,12 @@
     background: "color",
     bgBrightness: 55,
     faceZoom: false,
+    tiltChance: 60,
+    oHoldSeconds: 5,
+    hud: "edges",
+    edgeSwipe: true,
+    gestures: true,
+    endScreen: true,
     finishing: { enabled: false, percent: 15, duration: 5 }
   };
   const settingsStore = createStore("kbg:settings", DEFAULT_SETTINGS);
@@ -1153,7 +1183,7 @@
         onChange: (v) => set({ effect: v }),
         options: [{ value: "kenburns", label: "Ken Burns" }, { value: "fade", label: "Fade only" }]
       }
-    ), /* @__PURE__ */ h(Range, { label: "Zoom-out chance", value: s.zoomOutChance, min: 0, max: 100, unit: "%", onChange: (v) => set({ zoomOutChance: v }) }), /* @__PURE__ */ h(Check, { label: "Shuffle", checked: s.shuffle, onChange: (v) => set({ shuffle: v }) })), /* @__PURE__ */ h("div", { className: "kbg-set-cols" }, /* @__PURE__ */ h(OrientBlock, { title: "Landscape images", o: s.landscape, onChange: (p) => setOrient("landscape", p) }), /* @__PURE__ */ h(OrientBlock, { title: "Portrait images", o: s.portrait, onChange: (p) => setOrient("portrait", p) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Background behind the image"), /* @__PURE__ */ h(
+    ), /* @__PURE__ */ h(Range, { label: "Zoom-out chance", value: s.zoomOutChance, min: 0, max: 100, unit: "%", onChange: (v) => set({ zoomOutChance: v }) }), /* @__PURE__ */ h(Range, { label: "Tilt chance", value: s.tiltChance, min: 0, max: 100, unit: "%", onChange: (v) => set({ tiltChance: v }) }), /* @__PURE__ */ h(Check, { label: "Shuffle", checked: s.shuffle, onChange: (v) => set({ shuffle: v }) })), /* @__PURE__ */ h("div", { className: "kbg-set-cols" }, /* @__PURE__ */ h(OrientBlock, { title: "Landscape images", o: s.landscape, onChange: (p) => setOrient("landscape", p) }), /* @__PURE__ */ h(OrientBlock, { title: "Portrait images", o: s.portrait, onChange: (p) => setOrient("portrait", p) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Background behind the image"), /* @__PURE__ */ h(
       Select,
       {
         label: "Fill with",
@@ -1165,7 +1195,19 @@
           { value: "blur", label: "Blurred copy of the image" }
         ]
       }
-    ), s.background === "color" && /* @__PURE__ */ h(Range, { label: "Brightness", value: s.bgBrightness, min: 20, max: 100, unit: "%", onChange: (v) => set({ bgBrightness: v }) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Finishing mode"), /* @__PURE__ */ h(
+    ), s.background === "color" && /* @__PURE__ */ h(Range, { label: "Brightness", value: s.bgBrightness, min: 20, max: 100, unit: "%", onChange: (v) => set({ bgBrightness: v }) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Controls"), /* @__PURE__ */ h(
+      Select,
+      {
+        label: "Show the controls",
+        value: s.hud,
+        onChange: (v) => set({ hud: v }),
+        options: [
+          { value: "edges", label: "When the mouse rests at the top/bottom edge" },
+          { value: "move", label: "Whenever the mouse moves" },
+          { value: "keys", label: "Only with the H key (or when paused)" }
+        ]
+      }
+    ), /* @__PURE__ */ h(Check, { label: "Mouse to the left/right edge = previous/next", checked: s.edgeSwipe, onChange: (v) => set({ edgeSwipe: v }) }), /* @__PURE__ */ h(Check, { label: "Hold the mouse button = o, draw circles = hearts", checked: s.gestures, onChange: (v) => set({ gestures: v }) }), /* @__PURE__ */ h(Range, { label: "Hold for o", value: s.oHoldSeconds, min: 2, max: 10, unit: " s", onChange: (v) => set({ oHoldSeconds: v }) }), /* @__PURE__ */ h(Check, { label: "Choose the next show after the last image", checked: s.endScreen, onChange: (v) => set({ endScreen: v }) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Finishing mode"), /* @__PURE__ */ h(
       Check,
       {
         label: "Speed up (or slow down) at the end of the gallery",
@@ -1251,13 +1293,411 @@
       if (pr) replace({ ...pattern, smooth: pr.smooth, points: pr.points.map((q) => ({ ...q })) });
     } }, /* @__PURE__ */ h("option", { value: "" }, "Replace with preset\u2026"), PRESETS.map((x) => /* @__PURE__ */ h("option", { key: x.name, value: x.name }, x.name))), /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", onClick: () => handy.test(pattern) }, "Test 8 s"), /* @__PURE__ */ h("button", { className: "btn btn-danger btn-sm", onClick: () => handy.panic() }, "STOP")));
   }
+  const KEYS = [
+    ["Space", "Pause / play"],
+    ["\u2190 / \u2192", "Previous / next image"],
+    ["O", "Register an o on this image"],
+    ["1 \u2013 5", "Rate this image with 1\u20135 hearts"],
+    ["0", "Remove the rating"],
+    ["H", "Show / hide the controls"],
+    ["S", "Settings"],
+    ["D", "Handy on / off"],
+    ["+ / \u2212", "Longer / shorter time per image"],
+    ["?", "This list"],
+    ["Esc", "Close the dialog, then the slideshow"],
+    ["1 / 2 / 3, R", "On the end screen: pick a show / replay"]
+  ];
+  function KeysTab() {
+    return /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Keyboard"), /* @__PURE__ */ h("table", { className: "kbg-keys" }, /* @__PURE__ */ h("tbody", null, KEYS.map(([k, d]) => /* @__PURE__ */ h("tr", { key: k }, /* @__PURE__ */ h("td", null, /* @__PURE__ */ h("kbd", null, k)), /* @__PURE__ */ h("td", null, d)))))), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Mouse and touch"), /* @__PURE__ */ h("table", { className: "kbg-keys" }, /* @__PURE__ */ h("tbody", null, /* @__PURE__ */ h("tr", null, /* @__PURE__ */ h("td", null, /* @__PURE__ */ h("kbd", null, "Hold")), /* @__PURE__ */ h("td", null, "Hold the mouse button still until the champagne bar is full: an o is registered")), /* @__PURE__ */ h("tr", null, /* @__PURE__ */ h("td", null, /* @__PURE__ */ h("kbd", null, "Circles")), /* @__PURE__ */ h("td", null, "Hold the button and draw circles: the longer you go, the more hearts; let go to set the rating")), /* @__PURE__ */ h("tr", null, /* @__PURE__ */ h("td", null, /* @__PURE__ */ h("kbd", null, "Edges")), /* @__PURE__ */ h("td", null, "Move the mouse to the left / right edge for previous / next")), /* @__PURE__ */ h("tr", null, /* @__PURE__ */ h("td", null, /* @__PURE__ */ h("kbd", null, "Swipe")), /* @__PURE__ */ h("td", null, "On touch: swipe left / right. Tap to show the controls"))))));
+  }
   function SettingsDialog({ onClose, initialTab = "look" }) {
     const [tab, setTab] = useState(initialTab);
-    const tabs = [["look", "Look"], ["handy", "Handy"], ["patterns", "Curves"]];
-    return /* @__PURE__ */ h("div", { className: "kbg-dialog-back", onMouseDown: onClose }, /* @__PURE__ */ h("div", { className: "kbg-dialog", onMouseDown: (e) => e.stopPropagation() }, /* @__PURE__ */ h("div", { className: "kbg-dialog-head" }, /* @__PURE__ */ h("div", { className: "kbg-tabs" }, tabs.map(([id, label]) => /* @__PURE__ */ h("button", { key: id, className: "kbg-tab" + (tab === id ? " kbg-tab-on" : ""), onClick: () => setTab(id) }, label))), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Close", onClick: onClose }, "\u2715")), /* @__PURE__ */ h("div", { className: "kbg-dialog-body" }, tab === "look" && /* @__PURE__ */ h(LookTab, null), tab === "handy" && /* @__PURE__ */ h(HandyTab, { goPatterns: () => setTab("patterns") }), tab === "patterns" && /* @__PURE__ */ h(PatternsTab, null))));
+    const tabs = [["look", "Look"], ["handy", "Handy"], ["patterns", "Curves"], ["keys", "Keys"]];
+    return /* @__PURE__ */ h("div", { className: "kbg-dialog-back", onMouseDown: onClose }, /* @__PURE__ */ h("div", { className: "kbg-dialog", onMouseDown: (e) => e.stopPropagation() }, /* @__PURE__ */ h("div", { className: "kbg-dialog-head" }, /* @__PURE__ */ h("div", { className: "kbg-tabs" }, tabs.map(([id, label]) => /* @__PURE__ */ h("button", { key: id, className: "kbg-tab" + (tab === id ? " kbg-tab-on" : ""), onClick: () => setTab(id) }, label))), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Close", onClick: onClose }, "\u2715")), /* @__PURE__ */ h("div", { className: "kbg-dialog-body" }, tab === "look" && /* @__PURE__ */ h(LookTab, null), tab === "handy" && /* @__PURE__ */ h(HandyTab, { goPatterns: () => setTab("patterns") }), tab === "patterns" && /* @__PURE__ */ h(PatternsTab, null), tab === "keys" && /* @__PURE__ */ h(KeysTab, null))));
   }
 
-  const DURATIONS = [3, 5, 8, 12, 20, 30];
+  const REV_PER_HEART = 0.8;
+  const heartsFor = (revs) => Math.min(5, Math.floor(revs / REV_PER_HEART));
+  class TurnTracker {
+    constructor(minStep = 14) {
+      this.minStep = minStep;
+      this.px = 0;
+      this.py = 0;
+      this.heading = null;
+      this.turn = 0;
+    }
+    reset(x, y) {
+      this.px = x;
+      this.py = y;
+      this.heading = null;
+      this.turn = 0;
+    }
+    push(x, y) {
+      const dx = x - this.px, dy = y - this.py;
+      if (Math.hypot(dx, dy) < this.minStep) return;
+      const hd = Math.atan2(dy, dx);
+      if (this.heading !== null) {
+        let d = hd - this.heading;
+        while (d > Math.PI) d -= 2 * Math.PI;
+        while (d < -Math.PI) d += 2 * Math.PI;
+        this.turn += d;
+      }
+      this.heading = hd;
+      this.px = x;
+      this.py = y;
+    }
+    get revolutions() {
+      return Math.abs(this.turn) / (2 * Math.PI);
+    }
+  }
+  const IDLE = { active: false, oProgress: null, oDone: false, revs: 0, circling: false };
+  const BAR_DELAY_MS = 350;
+  const MOVE_TO_CIRCLE_PX = 28;
+  const COOLDOWN_MS = 500;
+  function useGestures(opts) {
+    const [view, setView] = useState(IDLE);
+    const [endTick, setEndTick] = useState(0);
+    const o = useRef(opts);
+    o.current = opts;
+    const g = useRef(null);
+    const raf = useRef(0);
+    const cool = useRef(void 0);
+    const last = useRef(IDLE);
+    const publish = (v) => {
+      const p = last.current;
+      if (p.active === v.active && p.oDone === v.oDone && p.circling === v.circling && p.oProgress === v.oProgress && Math.abs(p.revs - v.revs) < 0.01) return;
+      last.current = v;
+      setView(v);
+    };
+    const loop = () => {
+      const s = g.current;
+      if (!s) return;
+      if (s.mode === "pending") {
+        const el = performance.now() - s.t0;
+        if (el > BAR_DELAY_MS || s.oDone) {
+          const p = Math.min(1, el / o.current.holdMs);
+          if (p >= 1 && !s.oDone) {
+            s.oDone = true;
+            o.current.onO();
+          }
+          publish({ active: true, oProgress: p, oDone: s.oDone, revs: 0, circling: false });
+        }
+      }
+      raf.current = requestAnimationFrame(loop);
+    };
+    useEffect(() => () => {
+      cancelAnimationFrame(raf.current);
+      clearTimeout(cool.current);
+    }, []);
+    const end = (e, cancelled) => {
+      const s = g.current;
+      if (!s || e.pointerId !== s.id) return;
+      g.current = null;
+      cancelAnimationFrame(raf.current);
+      const dx = e.clientX - s.x0, dy = e.clientY - s.y0, dt = performance.now() - s.t0;
+      if (!cancelled) {
+        if (s.mode === "circle") {
+          const hearts = heartsFor(s.tracker.revolutions);
+          if (hearts >= 1) o.current.onRate(hearts);
+        } else if (!s.oDone) {
+          if (Math.abs(dx) > 70 && Math.abs(dy) < 90 && dt < 800) o.current.onSwipe(dx < 0 ? 1 : -1);
+          else if (s.type !== "mouse" && Math.hypot(dx, dy) < 12 && dt < 300) o.current.onTap();
+        }
+      }
+      publish({ ...IDLE, active: true });
+      clearTimeout(cool.current);
+      cool.current = window.setTimeout(() => {
+        publish(IDLE);
+        setEndTick((n) => n + 1);
+      }, COOLDOWN_MS);
+    };
+    const onPointerDown = useCallback((e) => {
+      if (!o.current.enabled || g.current) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (e.target.closest?.(".kbg-bar, .kbg-dialog-back, .kbg-next, .kbg-handy-err")) return;
+      clearTimeout(cool.current);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+      }
+      g.current = {
+        id: e.pointerId,
+        x0: e.clientX,
+        y0: e.clientY,
+        t0: performance.now(),
+        type: e.pointerType,
+        mode: "pending",
+        oDone: false,
+        tracker: new TurnTracker()
+      };
+      publish({ ...IDLE, active: true });
+      cancelAnimationFrame(raf.current);
+      raf.current = requestAnimationFrame(loop);
+    }, []);
+    const onPointerMove = useCallback((e) => {
+      const s = g.current;
+      if (!s || e.pointerId !== s.id) return false;
+      if (s.mode === "pending" && !s.oDone && Math.hypot(e.clientX - s.x0, e.clientY - s.y0) > MOVE_TO_CIRCLE_PX) {
+        s.mode = "circle";
+        s.tracker.reset(s.x0, s.y0);
+        s.tracker.push(e.clientX, e.clientY);
+      } else if (s.mode === "circle") {
+        s.tracker.push(e.clientX, e.clientY);
+      }
+      if (s.mode === "circle") {
+        publish({ active: true, oProgress: null, oDone: false, revs: s.tracker.revolutions, circling: true });
+      }
+      return true;
+    }, []);
+    return {
+      view,
+      endTick,
+      handlers: {
+        onPointerDown,
+        onPointerMove,
+        onPointerUp: (e) => end(e, false),
+        onPointerCancel: (e) => end(e, true)
+      }
+    };
+  }
+
+  const heartsText = (rating100) => {
+    const n = Math.round((rating100 ?? 0) / 20);
+    return "\u2665".repeat(n) + "\u2661".repeat(5 - n);
+  };
+  function ChampagneBar({ progress, done }) {
+    const bubbles = useMemo(
+      () => Array.from({ length: 16 }, () => ({
+        x: Math.random() * 100,
+        size: 3 + Math.random() * 5,
+        delay: Math.random() * 1.6,
+        dur: 0.9 + Math.random() * 1.1
+      })),
+      []
+    );
+    return /* @__PURE__ */ h("div", { className: "kbg-champ" + (done ? " kbg-champ-done" : "") }, /* @__PURE__ */ h("div", { className: "kbg-champ-glass" }, /* @__PURE__ */ h("div", { className: "kbg-champ-fill", style: { width: `${progress * 100}%` } }, bubbles.map((b, i) => /* @__PURE__ */ h(
+      "span",
+      {
+        key: i,
+        className: "kbg-bubble",
+        style: { left: `${b.x}%`, width: b.size, height: b.size, animationDelay: `${b.delay}s`, animationDuration: `${b.dur}s` }
+      }
+    )), /* @__PURE__ */ h("span", { className: "kbg-champ-foam" }))), /* @__PURE__ */ h("div", { className: "kbg-champ-label" }, done ? "O!" : "Keep holding\u2026"));
+  }
+  function HeartsMeter({ revs }) {
+    const x = revs / REV_PER_HEART;
+    return /* @__PURE__ */ h("div", { className: "kbg-hearts" }, [0, 1, 2, 3, 4].map((i) => {
+      const f = Math.max(0, Math.min(1, x - i));
+      return /* @__PURE__ */ h("span", { key: i, className: "kbg-heart" + (f >= 1 ? " kbg-heart-full" : ""), style: { ["--f"]: f } }, "\u2665");
+    }));
+  }
+  function OBurst({ serial, slide }) {
+    if (!serial) return null;
+    return /* @__PURE__ */ h("div", { key: serial, className: "kbg-oburst" }, slide && /* @__PURE__ */ h("div", { className: "kbg-oburst-zoom" }, [0, 1, 2, 3, 4, 5].map((i) => /* @__PURE__ */ h(
+      "img",
+      {
+        key: i,
+        src: slide.url,
+        draggable: false,
+        style: { objectFit: slide.fit, ["--i"]: i }
+      }
+    ))), /* @__PURE__ */ h("div", { className: "kbg-oburst-glow" }), /* @__PURE__ */ h("div", { className: "kbg-oburst-ring" }));
+  }
+  function Toast({ text, error }) {
+    return /* @__PURE__ */ h("div", { className: "kbg-toast" + (error ? " kbg-toast-err" : "") }, text);
+  }
+
+  const PHRASES = {
+    star: [
+      "The star of this gallery; {name} is up to even more shenanigans",
+      "{name} is back for round two, and nobody is complaining",
+      "Same leading star, brand new trouble: {name} just cannot stay out of the spotlight",
+      "You just met {name}, and there is clearly more to see"
+    ],
+    quantity: [
+      "{name} was chosen because of {pos} high quantity of {n} legendary hot galleries",
+      "{name} has a shocking {n} galleries in your collection; commitment like that deserves a visit",
+      "With {n} galleries to {pos} name, {name} is basically a recurring character",
+      "{name} brings {n} galleries to the table, and this is only one of them"
+    ],
+    o_count: [
+      "{name} was chosen because of {pos} high o-count of {n}; this must be true love",
+      "{name} has racked up an o-count of {n}; the numbers do not lie",
+      "An o-count of {n} says you and {name} have history",
+      "An o-count of {n} for {name}; the chemistry is undeniable"
+    ],
+    rated: [
+      "Rated {hearts} hearts by none other than you; excellent taste, as always",
+      "This one carries {hearts} hearts on its resume, so the reviews are in",
+      "A {hearts}-heart gallery; the critics (that is you) approve",
+      "{hearts} hearts: clearly a fan favourite in this household"
+    ],
+    similar: [
+      "Similar vibes: it shares the \u201C{tag}\u201D tag with what you just watched",
+      "If you liked \u201C{tag}\u201D, this one is cut from the same cloth",
+      "Same \u201C{tag}\u201D energy, different cast",
+      "Tagged \u201C{tag}\u201D like your last show; call it a close cousin"
+    ],
+    random: [
+      "Pure chance; the dice rolled and this is what you got",
+      "No algorithm, no logic, just a wild card from the collection",
+      "A random pick; sometimes fate has better taste than we do",
+      "Chosen blindly from the pile; trust the universe"
+    ]
+  };
+  const pickOne = (a) => a[Math.floor(Math.random() * a.length)];
+  function shuffle(a) {
+    const out = [...a];
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  }
+  const firstName = (name) => name.trim().split(/\s+/)[0] || name;
+  const possessive = (p) => p?.gender === "FEMALE" ? "her" : p?.gender === "MALE" ? "his" : "their";
+  function fillPhrase(tpl, vars) {
+    return tpl.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""));
+  }
+  function joinNames(names) {
+    if (names.length <= 1) return names.join("");
+    return names.slice(0, -1).join(", ") + " & " + names[names.length - 1];
+  }
+  const DETAIL = `
+  id title created_at image_count rating100
+  paths { cover }
+  files { path }
+  folder { path }
+  performers { id name image_path gender gallery_count o_counter }
+  tags { id name }
+`;
+  const POOL_QUERY = `
+  query KbgNextPool($filter: FindFilterType, $gf: GalleryFilterType) {
+    findGalleries(filter: $filter, gallery_filter: $gf) { galleries { ${DETAIL} } }
+  }
+`;
+  async function pool(gf) {
+    const run = (sort, perPage) => gql(POOL_QUERY, { filter: { per_page: perPage, sort }, gf });
+    let list;
+    try {
+      list = (await run(`random_${Math.floor(Math.random() * 1e9)}`, 40)).findGalleries.galleries;
+    } catch {
+      list = shuffle((await run("created_at", 100)).findGalleries.galleries);
+    }
+    return list.filter((g) => g.image_count > 0);
+  }
+  async function middleImage(g) {
+    const page = Math.max(1, Math.ceil(g.image_count / 2));
+    try {
+      const d = await gql(
+        `query KbgMid($id: ID!, $page: Int!) {
+         findImages(
+           filter: { per_page: 1, page: $page, sort: "path", direction: ASC }
+           image_filter: { galleries: { value: [$id], modifier: INCLUDES_ALL } }
+         ) { images { paths { image } } }
+       }`,
+        { id: g.id, page }
+      );
+      return d.findImages.images[0]?.paths.image ?? g.paths.cover;
+    } catch {
+      return g.paths.cover;
+    }
+  }
+  async function fetchNextOptions(current, seen) {
+    const d = await gql(
+      `query KbgNextCur($id: ID!) { findGallery(id: $id) { ${DETAIL} } }`,
+      { id: current.id }
+    );
+    const cur = d.findGallery ?? current;
+    const star = cur.performers?.[0];
+    const tagIds = (cur.tags ?? []).map((t) => t.id);
+    const perfIds = (cur.performers ?? []).map((p) => p.id);
+    const [starPool, similarPool, anyPool] = await Promise.all([
+      star ? pool({ performers: { value: [star.id], modifier: "INCLUDES" } }).catch(() => []) : Promise.resolve([]),
+      (tagIds.length ? pool({ tags: { value: tagIds, modifier: "INCLUDES" } }) : perfIds.length ? pool({ performers: { value: perfIds, modifier: "INCLUDES" } }) : Promise.resolve([])).catch(() => []),
+      pool(void 0).catch(() => [])
+    ]);
+    const used = /* @__PURE__ */ new Set([current.id]);
+    const take = (list, ok = () => true, allowSeen = false) => {
+      const c2 = shuffle(list).find((g) => !used.has(g.id) && (allowSeen || !seen.has(g.id)) && ok(g));
+      if (c2) used.add(c2.id);
+      return c2;
+    };
+    const lead = (g) => g.performers?.[0]?.id;
+    let a;
+    let aIsStar = false;
+    if (star) {
+      a = take(starPool, (g) => !!g.performers?.some((p) => p.id === star.id)) ?? take(starPool, () => true, true);
+      aIsStar = !!a;
+    }
+    a = a ?? take(similarPool) ?? take(anyPool);
+    const b = take(similarPool) ?? take(anyPool) ?? take(similarPool, () => true, true) ?? take(anyPool, () => true, true);
+    const c = take(similarPool, (g) => lead(g) !== lead(b ?? {})) ?? take(anyPool, (g) => lead(g) !== lead(b ?? {})) ?? take(similarPool) ?? take(anyPool) ?? take(anyPool, () => true, true);
+    const picks = [a, b, c].filter((g) => !!g);
+    const usedCats = /* @__PURE__ */ new Set();
+    if (aIsStar) usedCats.add("star");
+    const options = await Promise.all(picks.map(async (g, i) => {
+      const isStarPick = aIsStar && i === 0;
+      const subject = isStarPick ? star : g.performers?.[0];
+      const shared = (g.tags ?? []).filter((t) => tagIds.includes(t.id));
+      let category;
+      if (isStarPick) {
+        category = "star";
+      } else {
+        const eligible = [];
+        if (subject && (subject.o_counter ?? 0) >= 5) eligible.push("o_count");
+        if (subject && subject.gallery_count >= 8) eligible.push("quantity");
+        if ((g.rating100 ?? 0) >= 70) eligible.push("rated");
+        if (shared.length) eligible.push("similar");
+        eligible.push("random");
+        category = eligible.find((e) => !usedCats.has(e)) ?? eligible[0];
+      }
+      usedCats.add(category);
+      const reason = fillPhrase(pickOne(PHRASES[category]), {
+        name: subject ? firstName(subject.name) : "This one",
+        pos: possessive(subject),
+        n: category === "o_count" ? subject?.o_counter ?? 0 : subject?.gallery_count ?? 0,
+        tag: shared.length ? pickOne(shared).name : "",
+        hearts: Math.round((g.rating100 ?? 0) / 20 * 10) / 10
+      });
+      const performers = (g.performers ?? []).slice(0, 3);
+      const names = joinNames(performers.map((p) => firstName(p.name)));
+      return {
+        gallery: g,
+        title: names ? `${galleryTitle(g)} with ${names}` : galleryTitle(g),
+        image: await middleImage(g),
+        performers,
+        category,
+        reason
+      };
+    }));
+    return shuffle(options);
+  }
+
+  function NextShow({ gallery, seen, onPick, onReplay, onClose }) {
+    const [options, setOptions] = useState(null);
+    const [error, setError] = useState(null);
+    const optRef = useRef(null);
+    optRef.current = options;
+    useEffect(() => {
+      let cancelled = false;
+      fetchNextOptions(gallery, seen).then((o) => !cancelled && setOptions(o)).catch((e) => !cancelled && setError(String(e?.message ?? e)));
+      return () => {
+        cancelled = true;
+      };
+    }, [gallery.id]);
+    useEffect(() => {
+      const onKey = (e) => {
+        const i = ["1", "2", "3"].indexOf(e.key);
+        if (i >= 0 && optRef.current?.[i]) onPick(optRef.current[i].gallery);
+        else if (e.key.toLowerCase() === "r") onReplay();
+      };
+      window.addEventListener("keydown", onKey);
+      return () => window.removeEventListener("keydown", onKey);
+    }, [onPick, onReplay]);
+    return /* @__PURE__ */ h("div", { className: "kbg-next" }, /* @__PURE__ */ h("h2", null, "Choose next show"), !options && !error && /* @__PURE__ */ h("p", { className: "kbg-next-msg" }, "Finding something good\u2026"), error && /* @__PURE__ */ h("p", { className: "kbg-next-msg" }, "Could not find suggestions: ", error), options && !options.length && /* @__PURE__ */ h("p", { className: "kbg-next-msg" }, "No other galleries found."), /* @__PURE__ */ h("div", { className: "kbg-next-grid" }, options?.map((o, i) => /* @__PURE__ */ h("button", { key: o.gallery.id, className: "kbg-next-card", onClick: () => onPick(o.gallery) }, /* @__PURE__ */ h("img", { className: "kbg-next-bg", src: o.image, alt: "", draggable: false }), /* @__PURE__ */ h("div", { className: "kbg-next-top" }, o.performers.map((p) => /* @__PURE__ */ h("div", { key: p.id, className: "kbg-next-perf" }, /* @__PURE__ */ h("img", { src: p.image_path ?? "", alt: "", draggable: false }), /* @__PURE__ */ h("span", null, firstName(p.name))))), /* @__PURE__ */ h("div", { className: "kbg-next-bottom" }, /* @__PURE__ */ h("div", { className: "kbg-next-title" }, o.title), /* @__PURE__ */ h("div", { className: "kbg-next-reason" }, "(", o.reason, ")")), /* @__PURE__ */ h("span", { className: "kbg-next-key" }, i + 1)))), /* @__PURE__ */ h("div", { className: "kbg-next-actions" }, /* @__PURE__ */ h("button", { className: "btn btn-secondary", onClick: onReplay }, "\u21BA Replay (R)"), /* @__PURE__ */ h("button", { className: "btn btn-secondary", onClick: onClose }, "Close (Esc)")));
+  }
+
   function makeOrder(n, shuffle) {
     const order = Array.from({ length: n }, (_, i) => i);
     if (shuffle) {
@@ -1286,8 +1726,11 @@
     }
     return /* @__PURE__ */ h("div", { className: "kbg-slide " + (leaving ? "kbg-leave" : "kbg-enter"), style: { background: slide.bg } }, slide.blur && /* @__PURE__ */ h("img", { className: "kbg-bgblur", src: slide.url, draggable: false }), /* @__PURE__ */ h("img", { className: "kbg-img" + (kenburns ? " kbg-kb" : ""), src: slide.url, style, draggable: false }));
   }
+  const EDGE_PX = 36;
+  const DWELL_MS = 700;
   function Slideshow({ gallery, onClose }) {
     const rootRef = useRef(null);
+    const [active, setActive] = useState(gallery);
     const [images, setImages] = useState(null);
     const [error, setError] = useState(null);
     const settings = settingsStore.use();
@@ -1296,28 +1739,50 @@
     const [cur, setCur] = useState(null);
     const [prev, setPrev] = useState(null);
     const [paused, setPaused] = useState(false);
-    const [uiVisible, setUiVisible] = useState(true);
+    const [uiVisible, setUiVisible] = useState(false);
+    const [pinned, setPinned] = useState(false);
     const [dialog, setDialog] = useState(null);
+    const [ended, setEnded] = useState(false);
+    const [meta, setMeta] = useState({});
+    const [toast, setToast] = useState(null);
+    const [burst, setBurst] = useState(0);
     const curRef = useRef(null);
     curRef.current = cur;
+    const activeRef = useRef(active.id);
     const busy = useRef(false);
     const serial = useRef(0);
+    const seen = useRef(/* @__PURE__ */ new Set());
     const hideTimer = useRef(void 0);
+    const dwellTimer = useRef(void 0);
+    const toastTimer = useRef(void 0);
+    const overBar = useRef(false);
+    const armed = useRef(true);
+    const lastEdge = useRef(0);
     const onCloseRef = useRef(onClose);
     onCloseRef.current = onClose;
-    const touchX = useRef(null);
-    const halted = paused || dialog !== null;
     useEffect(() => {
       let cancelled = false;
-      fetchGalleryImages(gallery.id).then((imgs) => {
+      activeRef.current = active.id;
+      seen.current.add(active.id);
+      setImages(null);
+      setError(null);
+      setCur(null);
+      setPrev(null);
+      curRef.current = null;
+      busy.current = false;
+      setEnded(false);
+      setMeta({});
+      handy.begin();
+      fetchGalleryImages(active.id).then((imgs) => {
         if (cancelled) return;
         if (!imgs.length) setError("This gallery has no images.");
+        setMeta(Object.fromEntries(imgs.map((i) => [i.id, { rating: i.rating100, o: i.o_counter }])));
         setImages(imgs);
       }).catch((e) => !cancelled && setError(String(e?.message ?? e)));
       return () => {
         cancelled = true;
       };
-    }, [gallery.id]);
+    }, [active.id]);
     const order = useMemo(
       () => images ? makeOrder(images.length, settings.shuffle) : [],
       [images, settings.shuffle]
@@ -1326,10 +1791,12 @@
       async (pos) => {
         if (busy.current || !images || !order.length) return;
         busy.current = true;
+        const forGallery = activeRef.current;
         try {
           const url = images[order[pos]].url;
           const faces = settingsStore.get().faceZoom;
           const info = await loadInfo(url, faces);
+          if (activeRef.current !== forGallery) return;
           setPrev(curRef.current);
           setCur(buildSlide(++serial.current, pos, order.length, url, info, settingsStore.get()));
           loadInfo(images[order[(pos + 1) % order.length]].url, faces);
@@ -1348,33 +1815,93 @@
       },
       [order, show]
     );
+    const goNext = useCallback(() => {
+      const n = order.length;
+      const c = curRef.current;
+      if (n && c && c.pos === n - 1 && settingsStore.get().endScreen) setEnded(true);
+      else step(1);
+    }, [order, step]);
+    const goPrev = useCallback(() => step(-1), [step]);
     useEffect(() => {
       if (images && order.length && !curRef.current) show(0);
     }, [images, order, show]);
+    const currentImage = () => images && curRef.current && order.length ? images[order[curRef.current.pos]] : null;
+    const say = (text, isError = false) => {
+      setToast({ text, error: isError });
+      clearTimeout(toastTimer.current);
+      toastTimer.current = window.setTimeout(() => setToast(null), isError ? 4e3 : 1800);
+    };
+    const addO = async () => {
+      const img2 = currentImage();
+      if (!img2) return;
+      setBurst((n) => n + 1);
+      try {
+        const n = await incrementImageO(img2.id);
+        setMeta((m2) => ({ ...m2, [img2.id]: { rating: m2[img2.id]?.rating ?? null, o: n } }));
+        say(`O registered (${n})`);
+      } catch (e) {
+        say("Could not save the o: " + String(e?.message ?? e), true);
+      }
+    };
+    const rate = async (hearts) => {
+      const img2 = currentImage();
+      if (!img2) return;
+      const rating = hearts > 0 ? Math.min(5, hearts) * 20 : null;
+      setMeta((m2) => ({ ...m2, [img2.id]: { rating, o: m2[img2.id]?.o ?? 0 } }));
+      say(rating ? heartsText(rating) : "Rating removed");
+      try {
+        await setImageRating(img2.id, rating);
+      } catch (e) {
+        say("Could not save the rating: " + String(e?.message ?? e), true);
+      }
+    };
+    const poke = useCallback(() => {
+      setUiVisible(true);
+      clearTimeout(hideTimer.current);
+      hideTimer.current = window.setTimeout(() => {
+        if (overBar.current) poke();
+        else setUiVisible(false);
+      }, 2500);
+    }, []);
+    useEffect(() => () => {
+      clearTimeout(hideTimer.current);
+      clearTimeout(dwellTimer.current);
+      clearTimeout(toastTimer.current);
+    }, []);
+    const gestures = useGestures({
+      enabled: settings.gestures && !!cur && dialog === null && !ended,
+      holdMs: settings.oHoldSeconds * 1e3,
+      onO: addO,
+      onRate: rate,
+      onSwipe: (dir) => dir > 0 ? goNext() : goPrev(),
+      onTap: () => uiVisible ? setUiVisible(false) : poke()
+    });
+    const gv = gestures.view;
+    const timerHalted = paused || dialog !== null || ended || gv.active;
+    const handyHalted = paused || dialog !== null || ended;
+    const hudVisible = !ended && (uiVisible || pinned || paused || dialog !== null);
     useEffect(() => {
-      if (!cur || halted || order.length < 2) return;
-      const t = window.setTimeout(() => step(1), cur.seconds * 1e3);
+      if (!cur || timerHalted) return;
+      if (order.length < 2 && !settings.endScreen) return;
+      const t = window.setTimeout(() => goNext(), cur.seconds * 1e3);
       return () => clearTimeout(t);
-    }, [cur, halted, order, step]);
+    }, [cur, timerHalted, order, goNext, settings.endScreen]);
     useEffect(() => {
       if (!prev) return;
       const t = window.setTimeout(() => setPrev(null), FADE_MS + 150);
       return () => clearTimeout(t);
     }, [prev]);
-    useEffect(() => {
-      handy.begin();
-      return () => {
-        handy.pause();
-      };
+    useEffect(() => () => {
+      handy.pause();
     }, []);
     useEffect(() => {
       if (!cur) return;
-      if (halted || !handyCfg.enabled) {
+      if (handyHalted || !handyCfg.enabled) {
         handy.pause();
         return;
       }
       handy.playSlide(cur.seconds * 1e3, cur.serial, cur.finishing);
-    }, [cur?.serial, halted, handyCfg.enabled]);
+    }, [cur?.serial, handyHalted, handyCfg.enabled, gestures.endTick]);
     useEffect(() => {
       rootRef.current?.requestFullscreen?.().catch(() => {
       });
@@ -1392,84 +1919,151 @@
         lock?.release?.();
       };
     }, []);
-    const poke = useCallback(() => {
-      setUiVisible(true);
-      clearTimeout(hideTimer.current);
-      hideTimer.current = window.setTimeout(() => setUiVisible(false), 2500);
-    }, []);
-    useEffect(() => {
-      poke();
-      return () => clearTimeout(hideTimer.current);
-    }, [poke]);
+    const DURATIONS2 = [3, 5, 8, 12, 20, 30];
+    const act = useRef({});
+    act.current = { dialog, ended, goNext, goPrev, addO, rate, poke };
     useEffect(() => {
       const onKey = (e) => {
+        const a = act.current;
         if (e.key === "Escape") {
-          if (dialog !== null) setDialog(null);
+          if (a.dialog !== null) setDialog(null);
           else onCloseRef.current();
           return;
         }
         const el = e.target;
-        if (dialog !== null || ["INPUT", "SELECT", "TEXTAREA", "CANVAS"].includes(el?.tagName)) return;
-        switch (e.key) {
-          case "ArrowRight":
-            step(1);
-            break;
-          case "ArrowLeft":
-            step(-1);
-            break;
-          case " ":
-            setPaused((p) => !p);
-            e.preventDefault();
-            break;
-          default:
-            return;
-        }
-        poke();
+        if (a.dialog !== null || a.ended || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (["INPUT", "SELECT", "TEXTAREA", "CANVAS"].includes(el?.tagName)) return;
+        const k = e.key.toLowerCase();
+        if (k === "arrowright") a.goNext();
+        else if (k === "arrowleft") a.goPrev();
+        else if (k === " ") {
+          setPaused((p) => !p);
+          e.preventDefault();
+        } else if (k === "o") a.addO();
+        else if (/^[0-5]$/.test(k)) a.rate(Number(k));
+        else if (k === "h") setPinned((p) => !p);
+        else if (k === "s") setDialog("look");
+        else if (k === "?") setDialog("keys");
+        else if (k === "d") handySettings.patch({ enabled: !handySettings.get().enabled });
+        else if (k === "+" || k === "=" || k === "-") {
+          const cur2 = settingsStore.get().duration;
+          const i = DURATIONS2.indexOf(cur2);
+          const next = k === "-" ? DURATIONS2[Math.max(0, (i < 0 ? 2 : i) - 1)] : DURATIONS2[Math.min(DURATIONS2.length - 1, (i < 0 ? 2 : i) + 1)];
+          settingsStore.patch({ duration: next });
+          say(`${next} s per image`);
+        } else return;
       };
       window.addEventListener("keydown", onKey);
       return () => window.removeEventListener("keydown", onKey);
-    }, [step, poke, dialog]);
+    }, []);
+    const hover = (e) => {
+      if (e.pointerType !== "mouse" || dialog !== null || ended) return;
+      const W = window.innerWidth, H = window.innerHeight, x = e.clientX, y = e.clientY;
+      const s = settingsStore.get();
+      if (s.hud === "move") poke();
+      else if (s.hud === "edges") {
+        const atEdge = y < 40 || y > H - 40;
+        if (atEdge && !dwellTimer.current) dwellTimer.current = window.setTimeout(() => {
+          dwellTimer.current = void 0;
+          poke();
+        }, DWELL_MS);
+        else if (!atEdge && dwellTimer.current) {
+          clearTimeout(dwellTimer.current);
+          dwellTimer.current = void 0;
+        }
+      }
+      if (s.edgeSwipe) {
+        const now = Date.now();
+        if (armed.current && now - lastEdge.current > 700) {
+          if (x > W - EDGE_PX) {
+            armed.current = false;
+            lastEdge.current = now;
+            goNext();
+          } else if (x < EDGE_PX) {
+            armed.current = false;
+            lastEdge.current = now;
+            goPrev();
+          }
+        }
+        if (x > 140 && x < W - 140) armed.current = true;
+      }
+    };
     const toggleHandy = () => {
       if (!handyCfg.appId || !handyCfg.connectionKey) setDialog("handy");
       else handySettings.patch({ enabled: !handyCfg.enabled });
     };
     const slides = [prev, cur].filter(Boolean);
     const total = images?.length ?? 0;
+    const img = images && cur && order.length ? images[order[cur.pos]] : null;
+    const m = img ? meta[img.id] : void 0;
     const position = cur && order.length ? order[cur.pos] + 1 : 0;
     const handyDot = !handyCfg.enabled ? "off" : handyState.status;
+    const dots = { off: "grey", connecting: "orange", ready: "green", playing: "green", error: "red" };
     const node = /* @__PURE__ */ h(
       "div",
       {
         ref: rootRef,
-        className: "kbg-overlay" + (uiVisible || halted ? " kbg-ui" : ""),
-        onMouseMove: poke,
-        onTouchStart: (e) => {
-          touchX.current = e.touches[0].clientX;
+        className: "kbg-overlay" + (hudVisible ? " kbg-ui" : "") + (gv.active ? " kbg-dragging" : "") + (ended ? " kbg-ended" : ""),
+        onPointerDown: gestures.handlers.onPointerDown,
+        onPointerMove: (e) => {
+          if (!gestures.handlers.onPointerMove(e)) hover(e);
         },
-        onTouchEnd: (e) => {
-          const start = touchX.current;
-          touchX.current = null;
-          if (start == null || dialog !== null) return;
-          const dx = e.changedTouches[0].clientX - start;
-          if (Math.abs(dx) > 50) step(dx < 0 ? 1 : -1);
-          else poke();
-        }
+        onPointerUp: gestures.handlers.onPointerUp,
+        onPointerCancel: gestures.handlers.onPointerCancel
       },
-      slides.map((s) => /* @__PURE__ */ h(SlideView, { key: s.serial, slide: s, leaving: !cur || s.serial !== cur.serial, settings, paused: halted })),
+      slides.map((s) => /* @__PURE__ */ h(SlideView, { key: s.serial, slide: s, leaving: !cur || s.serial !== cur.serial, settings, paused: timerHalted })),
       !cur && !error && /* @__PURE__ */ h("div", { className: "kbg-msg" }, "Loading\u2026"),
       error && /* @__PURE__ */ h("div", { className: "kbg-msg" }, error),
-      /* @__PURE__ */ h("div", { className: "kbg-bar kbg-top" }, /* @__PURE__ */ h("div", { className: "kbg-title" }, galleryTitle(gallery)), cur?.finishing && /* @__PURE__ */ h("div", { className: "kbg-finish" }, "Finishing"), /* @__PURE__ */ h("div", { className: "kbg-counter" }, position, " / ", total), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Close (Esc)", onClick: () => onClose() }, "\u2715")),
-      /* @__PURE__ */ h("div", { className: "kbg-bar kbg-bottom" }, /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Previous (\u2190)", onClick: () => step(-1) }, "\u2039"), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Play/Pause (Space)", onClick: () => setPaused((p) => !p) }, paused ? "\u25B6" : "\u275A\u275A"), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Next (\u2192)", onClick: () => step(1) }, "\u203A"), /* @__PURE__ */ h("span", { className: "kbg-spacer" }), /* @__PURE__ */ h("label", { className: "kbg-field" }, "Delay", /* @__PURE__ */ h("select", { value: settings.duration, onChange: (e) => settingsStore.patch({ duration: Number(e.target.value) }) }, DURATIONS.map((d) => /* @__PURE__ */ h("option", { key: d, value: d }, d, "s")))), /* @__PURE__ */ h("label", { className: "kbg-field" }, /* @__PURE__ */ h("input", { type: "checkbox", checked: settings.shuffle, onChange: (e) => settingsStore.patch({ shuffle: e.target.checked }) }), "Shuffle"), /* @__PURE__ */ h(
+      /* @__PURE__ */ h(OBurst, { serial: burst, slide: cur }),
+      gv.oProgress !== null && /* @__PURE__ */ h(ChampagneBar, { progress: gv.oProgress, done: gv.oDone }),
+      gv.circling && /* @__PURE__ */ h(HeartsMeter, { revs: gv.revs }),
+      toast && /* @__PURE__ */ h(Toast, { text: toast.text, error: toast.error }),
+      /* @__PURE__ */ h("div", { className: "kbg-bar kbg-top", onPointerEnter: () => {
+        overBar.current = true;
+      }, onPointerLeave: () => {
+        overBar.current = false;
+      } }, /* @__PURE__ */ h("div", { className: "kbg-title" }, galleryTitle(active)), cur?.finishing && /* @__PURE__ */ h("div", { className: "kbg-finish" }, "Finishing"), /* @__PURE__ */ h("div", { className: "kbg-imgmeta" }, /* @__PURE__ */ h("span", { className: "kbg-hearts-row", title: "Rate this image (keys 1-5)" }, [1, 2, 3, 4, 5].map((n) => /* @__PURE__ */ h(
+        "button",
+        {
+          key: n,
+          className: "kbg-heartbtn" + ((m?.rating ?? 0) >= n * 20 ? " kbg-heartbtn-on" : ""),
+          onClick: () => rate((m?.rating ?? 0) === n * 20 ? 0 : n)
+        },
+        "\u2665"
+      ))), /* @__PURE__ */ h("button", { className: "kbg-obtn", title: "Register an o (key O, or hold the mouse button)", onClick: () => addO() }, "O", m && m.o > 0 ? ` ${m.o}` : "")), /* @__PURE__ */ h("div", { className: "kbg-counter" }, position, " / ", total), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Close (Esc)", onClick: () => onClose() }, "\u2715")),
+      /* @__PURE__ */ h("div", { className: "kbg-bar kbg-bottom", onPointerEnter: () => {
+        overBar.current = true;
+      }, onPointerLeave: () => {
+        overBar.current = false;
+      } }, /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Previous (\u2190)", onClick: () => goPrev() }, "\u2039"), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Play/Pause (Space)", onClick: () => setPaused((p) => !p) }, paused ? "\u25B6" : "\u275A\u275A"), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Next (\u2192)", onClick: () => goNext() }, "\u203A"), /* @__PURE__ */ h("span", { className: "kbg-spacer" }), /* @__PURE__ */ h("label", { className: "kbg-field" }, "Delay", /* @__PURE__ */ h("select", { value: settings.duration, onChange: (e) => settingsStore.patch({ duration: Number(e.target.value) }) }, DURATIONS2.map((d) => /* @__PURE__ */ h("option", { key: d, value: d }, d, "s")))), /* @__PURE__ */ h("label", { className: "kbg-field" }, /* @__PURE__ */ h("input", { type: "checkbox", checked: settings.shuffle, onChange: (e) => settingsStore.patch({ shuffle: e.target.checked }) }), "Shuffle"), /* @__PURE__ */ h(
         "button",
         {
           className: "kbg-btn kbg-btn-wide",
-          title: handyState.message || `Handy: ${handyDot}` + (handyState.pattern && handyDot === "playing" ? ` (${handyState.pattern})` : ""),
+          title: handyState.message || `Handy: ${handyDot}` + (handyState.pattern && handyDot === "playing" ? ` (${handyState.pattern})` : "") + " (key D)",
           onClick: toggleHandy
         },
-        /* @__PURE__ */ h("span", { className: "kbg-dot kbg-dot-" + { off: "grey", connecting: "orange", ready: "green", playing: "green", error: "red" }[handyDot] }),
+        /* @__PURE__ */ h("span", { className: "kbg-dot kbg-dot-" + dots[handyDot] }),
         "Handy"
-      ), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Settings", onClick: () => setDialog("look") }, "\u2699")),
+      ), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Settings (S) - keys: ?", onClick: () => setDialog("look") }, "\u2699")),
       handyCfg.enabled && handyState.status === "error" && /* @__PURE__ */ h("div", { className: "kbg-handy-err", onClick: () => setDialog("handy") }, "Handy: ", handyState.message, " (click for settings)"),
+      ended && /* @__PURE__ */ h(
+        NextShow,
+        {
+          gallery: active,
+          seen: seen.current,
+          onPick: (g) => setActive(g),
+          onReplay: () => {
+            setEnded(false);
+            setCur(null);
+            setPrev(null);
+            curRef.current = null;
+            busy.current = false;
+            handy.begin();
+            show(0);
+          },
+          onClose: () => onClose()
+        }
+      ),
       dialog !== null && /* @__PURE__ */ h(SettingsDialog, { initialTab: dialog, onClose: () => setDialog(null) })
     );
     const portal = window.PluginApi?.ReactDOM?.createPortal;

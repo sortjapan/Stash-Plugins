@@ -30,6 +30,11 @@ code before installing, especially the Handy control, which moves a physical dev
   built-in editor; use one curve, random or in sequence, changing every N images. Range and max
   speed limits, STOP button, and the device stops on pause / close.
 
+- **Rating and o-counter per image:** keys 1-5 / 0 / O, or with the mouse: hold the button until the
+  champagne bar is full (o), or hold and draw circles (hearts). Saved to Stash.
+- **Quiet screen:** no controls popping up; mouse to the left/right edge = previous/next.
+- **Choose next show** after the last image (same star + two similar/random, with reasons).
+
 ### Installation
 Settings → Plugins → Available Plugins → Add Source → paste the Source URL above, then install
 **Ken Burns Galleries**. Hard-refresh the browser.

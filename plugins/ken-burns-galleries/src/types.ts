@@ -7,11 +7,15 @@ export interface Gallery {
   paths: { cover: string };
   files: { path: string }[];
   folder: { path: string } | null;
+  performers?: Performer[];
+  tags?: { id: string; name: string }[];
 }
 
 export interface SlideImage {
   id: string;
   url: string;
+  rating100: number | null;
+  o_counter: number;
 }
 
 export interface Performer {
@@ -20,6 +24,7 @@ export interface Performer {
   image_path: string | null;
   gallery_count: number;
   gender?: string | null;
+  o_counter?: number;
   birthdate?: string | null;
 }
 
