@@ -13,6 +13,8 @@ plugin threads. Replace <USER>, <REPO> and the screenshots.
 | **License** | MIT |
 | **Requires** | A recent Stash with UI plugin support |
 
+**Credits:** the Get ready page embeds Jost Black (SIL OFL 1.1).
+
 **AI disclosure:** large parts of this plugin were written with AI assistance. Please review the
 code before installing, especially the Handy control, which moves a physical device.
 
@@ -34,6 +36,11 @@ code before installing, especially the Handy control, which moves a physical dev
   champagne bar is full (o), or hold and draw circles (hearts). Saved to Stash.
 - **Quiet screen:** no controls popping up; mouse to the left/right edge = previous/next.
 - **Choose next show** after the last image (same star + two similar/random, with reasons).
+
+- **Get ready page** (Y2K style) before each gallery: profile picture, country, "Lisa from UK in Blast off",
+  and the first / middle / last image.
+- **Music:** image time from a MIDI clock (or tap tempo): beats per image, change exactly on the beat,
+  MIDI Start/Stop = play/pause. Needs Web MIDI (Chrome/Edge/Firefox on https or localhost).
 
 ### Installation
 Settings → Plugins → Available Plugins → Add Source → paste the Source URL above, then install

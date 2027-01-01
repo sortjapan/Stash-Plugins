@@ -180,7 +180,10 @@ function makeKb(o: KbOrient, fit: "cover" | "contain", zoomOutChance: number, ti
   return { s0, s1, x0, y0, x1, y1, r0: t(), r1: t() };
 }
 
-export function buildSlide(serial: number, pos: number, total: number, url: string, info: ImageInfo, s: Settings): ActiveSlide {
+export function buildSlide(
+  serial: number, pos: number, total: number, url: string, info: ImageInfo, s: Settings,
+  secondsFor?: (finishing: boolean) => number // lets the music decide the time
+): ActiveSlide {
   const dim = info.dim;
   const o = dim && dim.h > dim.w ? s.portrait : s.landscape;
   const fit = chooseFit(o, dim);
@@ -188,7 +191,7 @@ export function buildSlide(serial: number, pos: number, total: number, url: stri
   const finishing = isFinishing(pos, total, s);
   return {
     serial, pos, url, fit, finishing,
-    seconds: finishing ? s.finishing.duration : s.duration,
+    seconds: secondsFor ? secondsFor(finishing) : finishing ? s.finishing.duration : s.duration,
     kb: makeKb(o, fit, s.zoomOutChance, s.tiltChance, dim, focus),
     bg: backgroundFor(s, info.colors, fit, dim),
     blur: s.background === "blur",

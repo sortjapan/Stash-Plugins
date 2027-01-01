@@ -7,8 +7,11 @@ import { DEFAULT_SETTINGS, KbOrient, settingsStore } from "./settings";
 import { handySettings } from "./handy/settings";
 import { handy, useHandyStatus } from "./handy/controller";
 import { PRESETS, Pattern, makePattern } from "./handy/curves";
+import { midiClock, useMidi } from "./music/midi";
+import { musicSettings } from "./music/settings";
+import { tapTempo } from "./music/tempo";
 
-export type Tab = "look" | "handy" | "patterns" | "keys";
+export type Tab = "look" | "handy" | "patterns" | "music" | "keys";
 
 /* ------------------------------- Look tab ------------------------------- */
 
@@ -77,6 +80,11 @@ function LookTab() {
         <Check label="Hold the mouse button = o, draw circles = hearts" checked={s.gestures} onChange={(v) => set({ gestures: v })} />
         <Range label="Hold for o" value={s.oHoldSeconds} min={2} max={10} unit=" s" onChange={(v) => set({ oHoldSeconds: v })} />
         <Check label="Choose the next show after the last image" checked={s.endScreen} onChange={(v) => set({ endScreen: v })} />
+        <Check label="Show the Get ready page before a gallery starts" checked={s.getReady} onChange={(v) => set({ getReady: v })} />
+        {s.getReady && (
+          <Range label="Start after" value={s.getReadySeconds} min={0} max={20} unit=" s" onChange={(v) => set({ getReadySeconds: v })} />
+        )}
+        {s.getReady && s.getReadySeconds === 0 && <p className="kbg-note">0 = wait until you click or press Enter.</p>}
       </div>
 
       <div className="kbg-set-block">
@@ -158,7 +166,7 @@ function HandyTab({ goPatterns }: { goPatterns: () => void }) {
         <Range label="Lowest point" value={s.rangeMin} min={0} max={95} unit="%" onChange={(v) => set({ rangeMin: Math.min(v, s.rangeMax - 5) })} />
         <Range label="Highest point" value={s.rangeMax} min={5} max={100} unit="%" onChange={(v) => set({ rangeMax: Math.max(v, s.rangeMin + 5) })} />
         <Range label="Max speed" value={s.maxSpeed} min={50} max={400} step={10} unit="%/s" onChange={(v) => set({ maxSpeed: v })} />
-        <Range label="Strokes per image" value={s.cyclesPerSlide} min={1} max={12} onChange={(v) => set({ cyclesPerSlide: v })} />
+        <Range label="Strokes per image" value={s.cyclesPerSlide} min={1} max={32} onChange={(v) => set({ cyclesPerSlide: v })} />
         <Range label="Sync delay" value={Math.max(700, s.latencyMs)} min={700} max={2000} step={50} unit=" ms" onChange={(v) => set({ latencyMs: v })} />
       </div>
 
@@ -179,7 +187,7 @@ function HandyTab({ goPatterns }: { goPatterns: () => void }) {
         <Select label="Finishing curve" value={s.finishPatternId} onChange={(v) => set({ finishPatternId: v })}
           options={[{ value: "", label: "Same as above" }, ...s.patterns.map((p) => ({ value: p.id, label: p.name }))]} />
         {s.finishPatternId !== "" && (
-          <Range label="Finishing strokes/image" value={s.finishCycles} min={0} max={24} onChange={(v) => set({ finishCycles: v })} />
+          <Range label="Finishing strokes/image" value={s.finishCycles} min={0} max={32} onChange={(v) => set({ finishCycles: v })} />
         )}
         {s.finishPatternId !== "" && s.finishCycles === 0 && <p className="kbg-note">0 = same number of strokes per image as normal.</p>}
         <div className="kbg-set-row kbg-set-actions">
@@ -255,6 +263,86 @@ function PatternsTab() {
   );
 }
 
+/* -------------------------------- Music tab -------------------------------- */
+
+function MusicTab() {
+  const m = musicSettings.use();
+  const midi = useMidi();
+  const set = (p: any) => musicSettings.patch(p);
+  const live = m.source === "midi" && midi.receiving && midi.bpm > 0;
+  const bpm = live ? midi.bpm : m.bpm;
+  const secs = (beats: number) => Math.min(120, Math.max(1, (beats * 60) / bpm));
+
+  let status = "";
+  if (m.source === "midi" && midi.supported) {
+    if (midi.status === "off") status = "Press “Connect MIDI” to let the browser see your MIDI devices.";
+    else if (midi.status === "requesting") status = "Waiting for permission…";
+    else if (midi.status === "denied" || midi.status === "error") status = midi.message;
+    else if (!midi.inputs.length) status = "No MIDI inputs found. Start your music program or connect the device.";
+    else if (midi.receiving) status = `Receiving MIDI clock: ${midi.bpm ? midi.bpm.toFixed(1) : "…"} BPM${midi.running ? " (playing)" : ""}`;
+    else status = "Connected, but no clock yet. Switch on “send MIDI clock” in the sender.";
+  }
+
+  return (
+    <div>
+      <p className="kbg-note">
+        Let the music decide how long each image is shown. The tempo comes from a MIDI clock (a DJ program,
+        a DAW or a drum machine) or from tapping along (key T).
+      </p>
+
+      <div className="kbg-set-block">
+        <h4>Tempo</h4>
+        <Check label="Follow the music" checked={m.enabled} onChange={(v) => { set({ enabled: v }); if (v && m.source === "midi") midiClock.enable(); }} />
+        <Select label="Tempo from" value={m.source} onChange={(v) => { set({ source: v }); if (v === "midi") midiClock.enable(); }}
+          options={[{ value: "midi", label: "MIDI clock" }, { value: "tap", label: "Tap / manual tempo" }]} />
+
+        {m.source === "midi" && !midi.supported && <p className="kbg-note">{midi.message}</p>}
+        {m.source === "midi" && midi.supported && (
+          <div>
+            <div className="kbg-set-row kbg-set-actions">
+              <button className="btn btn-secondary btn-sm" onClick={() => midiClock.enable()}>Connect MIDI</button>
+              <span className={"kbg-dot kbg-dot-" + (midi.receiving ? "green" : midi.status === "ready" ? "orange" : "grey")} />
+              <span className="kbg-status">{status}</span>
+            </div>
+            {midi.inputs.length > 0 && (
+              <Select label="MIDI input" value={m.inputId && midi.inputs.some((i) => i.id === m.inputId) ? m.inputId : midi.inputs[0].id}
+                onChange={(v) => midiClock.select(v)} options={midi.inputs.map((i) => ({ value: i.id, label: i.name }))} />
+            )}
+          </div>
+        )}
+
+        <Range label={m.source === "midi" ? "Fallback tempo" : "Tempo"} value={Math.round(m.bpm)} min={40} max={220} unit=" BPM" onChange={(v) => set({ bpm: v })} />
+        <div className="kbg-set-row kbg-set-actions">
+          <button className="btn btn-secondary btn-sm" onClick={() => tapTempo()}>Tap tempo (T)</button>
+          <span className="kbg-status">{live ? "The MIDI clock is in charge while it is running." : `Using ${Math.round(m.bpm)} BPM`}</span>
+        </div>
+      </div>
+
+      <div className="kbg-set-block">
+        <h4>Images</h4>
+        <Range label="Beats per image" value={m.beatsPerImage} min={1} max={64} onChange={(v) => set({ beatsPerImage: v })} />
+        <Range label="Beats per image (finishing)" value={m.finishBeats} min={1} max={64} onChange={(v) => set({ finishBeats: v })} />
+        <p className="kbg-note">
+          At {bpm.toFixed(0)} BPM: {m.beatsPerImage} beats = {secs(m.beatsPerImage).toFixed(1)} s per image
+          ({m.finishBeats} beats = {secs(m.finishBeats).toFixed(1)} s while finishing).
+          The Handy strokes per image follow along, so a stroke every beat is “strokes per image = beats per image”.
+        </p>
+        {m.source === "midi" && (
+          <div>
+            <Check label="Change image exactly on the beat" checked={m.lock} onChange={(v) => set({ lock: v })} />
+            <Check label="MIDI Start / Stop = play / pause" checked={m.transport} onChange={(v) => set({ transport: v })} />
+          </div>
+        )}
+      </div>
+
+      <p className="kbg-note">
+        MIDI in the browser needs Chrome, Edge or Firefox on an https:// or localhost address, and not Safari/iPhone.
+        Route the clock from your program to a virtual MIDI port (IAC Driver on Mac, loopMIDI on Windows) and pick it here.
+      </p>
+    </div>
+  );
+}
+
 /* -------------------------------- Keys tab -------------------------------- */
 
 const KEYS: [string, string][] = [
@@ -266,6 +354,7 @@ const KEYS: [string, string][] = [
   ["H", "Show / hide the controls"],
   ["S", "Settings"],
   ["D", "Handy on / off"],
+  ["T", "Tap the tempo (switches on tap tempo)"],
   ["+ / −", "Longer / shorter time per image"],
   ["?", "This list"],
   ["Esc", "Close the dialog, then the slideshow"],
@@ -302,7 +391,7 @@ function KeysTab() {
 
 export function SettingsDialog({ onClose, initialTab = "look" }: { onClose: () => void; initialTab?: Tab }) {
   const [tab, setTab] = useState<Tab>(initialTab);
-  const tabs: [Tab, string][] = [["look", "Look"], ["handy", "Handy"], ["patterns", "Curves"], ["keys", "Keys"]];
+  const tabs: [Tab, string][] = [["look", "Look"], ["handy", "Handy"], ["patterns", "Curves"], ["music", "Music"], ["keys", "Keys"]];
 
   return (
     <div className="kbg-dialog-back" onMouseDown={onClose}>
@@ -319,6 +408,7 @@ export function SettingsDialog({ onClose, initialTab = "look" }: { onClose: () =
           {tab === "look" && <LookTab />}
           {tab === "handy" && <HandyTab goPatterns={() => setTab("patterns")} />}
           {tab === "patterns" && <PatternsTab />}
+          {tab === "music" && <MusicTab />}
           {tab === "keys" && <KeysTab />}
         </div>
       </div>

@@ -1,6 +1,6 @@
 name: Ken Burns Galleries
-description: Fullscreen photo slideshows of your galleries with Ken Burns effects, colour backgrounds, image ratings and o-counter (hold the mouse or draw circles), a "choose next show" end screen, a performer picker, and optional Handy 2 control with editable stroke curves.
-version: 0.3.0
+description: Fullscreen photo slideshows of your galleries with Ken Burns effects, a Y2K "Get ready" page, image ratings and o-counter (hold the mouse or draw circles), a "choose next show" end screen, a performer picker, tempo from MIDI clock or tap, and optional Handy 2 control with editable stroke curves.
+version: 0.4.0
 ui:
   javascript:
     - ken-burns-galleries.js

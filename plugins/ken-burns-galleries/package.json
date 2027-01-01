@@ -1,6 +1,6 @@
 {
   "name": "stash-plugin-ken-burns-galleries",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Stash plugin: fullscreen photo slideshow of recently added galleries with Ken Burns / fade effects",
   "scripts": {

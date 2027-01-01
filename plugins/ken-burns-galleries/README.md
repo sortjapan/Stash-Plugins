@@ -4,6 +4,16 @@ Adds a **Slideshows** item to Stash's main menu: performer picker, recently
 played performers, best rated and newest galleries. Click a gallery and it
 starts as a fullscreen slideshow.
 
+## New in 0.4
+
+- **Get ready page** (Y2K style, Jost Black): before a gallery starts you see the performer's profile picture,
+  her country, a headline like "Lisa from UK in Blast off", and the first, middle and last image of the gallery.
+  It starts by itself after a few seconds (0 = wait for a click / Enter / Space). It also shows for the next show you pick.
+- **Music**: the tempo decides how long each image is shown. Sources: a **MIDI clock** (DJ program, DAW, drum machine)
+  or **tap tempo** (key `T`). Set "beats per image"; the image can change exactly on the beat, and MIDI Start/Stop can
+  play/pause the show. The Handy strokes follow (strokes per image = beats per image gives one stroke per beat).
+  Web MIDI needs Chrome/Edge/Firefox on https:// or localhost (not plain http:// on a LAN, not Safari).
+
 ## New in 0.3
 
 - **Rate and "o" per image** (saved to Stash): keys `1`-`5` rate with hearts, `0` clears, `O` adds an o.
@@ -62,3 +72,8 @@ to `csp` in `ken-burns-galleries.yml` too.
 
 Space = pause/play, left/right = previous/next, Esc = close dialog / slideshow,
 swipe on touch.
+
+## Credits
+
+The Get ready page embeds **Jost Black**, © The Jost Project Authors, SIL Open Font License 1.1
+(https://openfontlicense.org). It is a free typeface in the style of Futura; Futura itself is a commercial font.

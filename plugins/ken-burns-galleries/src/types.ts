@@ -25,6 +25,7 @@ export interface Performer {
   gallery_count: number;
   gender?: string | null;
   o_counter?: number;
+  country?: string | null;
   birthdate?: string | null;
 }
 

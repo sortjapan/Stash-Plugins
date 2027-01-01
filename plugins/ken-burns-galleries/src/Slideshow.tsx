@@ -8,6 +8,10 @@ import { SettingsDialog, Tab } from "./SettingsDialog";
 import { useGestures } from "./gestures";
 import { ChampagneBar, HeartsMeter, OBurst, Toast, heartsText } from "./fx";
 import { NextShow } from "./NextShow";
+import { GetReady } from "./GetReady";
+import { midiClock, useMidi } from "./music/midi";
+import { musicSettings } from "./music/settings";
+import { currentBpm, midiInCharge, secondsFor as musicSeconds, tapTempo } from "./music/tempo";
 import { handy, useHandyStatus } from "./handy/controller";
 import { handySettings } from "./handy/settings";
 import type { Gallery, SlideImage } from "./types";
@@ -80,6 +84,9 @@ export function Slideshow({ gallery, onClose }: Props) {
   const [pinned, setPinned] = useState(false);
   const [dialog, setDialog] = useState<Tab | null>(null);
   const [ended, setEnded] = useState(false);
+  const [ready, setReady] = useState(false); // the "Get ready" page has been dismissed
+  const music = musicSettings.use();
+  const midi = useMidi();
   const [meta, setMeta] = useState<Record<string, Meta>>({});
   const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null);
   const [burst, setBurst] = useState(0);
@@ -107,7 +114,7 @@ export function Slideshow({ gallery, onClose }: Props) {
     setImages(null); setError(null); setCur(null); setPrev(null);
     curRef.current = null;
     busy.current = false;
-    setEnded(false); setMeta({});
+    setEnded(false); setMeta({}); setReady(false);
     handy.begin();
     fetchGalleryImages(active.id)
       .then((imgs) => {
@@ -139,7 +146,9 @@ export function Slideshow({ gallery, onClose }: Props) {
         const info = await loadInfo(url, faces); // wait until decoded -> no flicker
         if (activeRef.current !== forGallery) return; // switched gallery meanwhile
         setPrev(curRef.current);
-        setCur(buildSlide(++serial.current, pos, order.length, url, info, settingsStore.get()));
+        const st = settingsStore.get();
+        setCur(buildSlide(++serial.current, pos, order.length, url, info, st,
+          (finishing) => musicSeconds(finishing, finishing ? st.finishing.duration : st.duration))); // the music can decide the time
         loadInfo(images[order[(pos + 1) % order.length]].url, faces); // warm up next
       } finally {
         busy.current = false;
@@ -167,9 +176,10 @@ export function Slideshow({ gallery, onClose }: Props) {
   }, [order, step]);
   const goPrev = useCallback(() => step(-1), [step]);
 
+  const started = ready || !settings.getReady;
   useEffect(() => {
-    if (images && order.length && !curRef.current) show(0);
-  }, [images, order, show]);
+    if (started && images && order.length && !curRef.current) show(0);
+  }, [started, images, order, show]);
 
   // --- "o" and ratings -----------------------------------------------------
   const currentImage = (): SlideImage | null =>
@@ -224,7 +234,7 @@ export function Slideshow({ gallery, onClose }: Props) {
 
   // --- Gestures: hold = o, circles = hearts, swipe = previous/next --------------
   const gestures = useGestures({
-    enabled: settings.gestures && !!cur && dialog === null && !ended,
+    enabled: settings.gestures && started && !!cur && dialog === null && !ended,
     holdMs: settings.oHoldSeconds * 1000,
     onO: addO,
     onRate: rate,
@@ -233,17 +243,31 @@ export function Slideshow({ gallery, onClose }: Props) {
   });
   const gv = gestures.view;
 
-  const timerHalted = paused || dialog !== null || ended || gv.active;
-  const handyHalted = paused || dialog !== null || ended;
-  const hudVisible = !ended && (uiVisible || pinned || paused || dialog !== null);
+  const timerHalted = !started || paused || dialog !== null || ended || gv.active;
+  const handyHalted = !started || paused || dialog !== null || ended;
+  const hudVisible = started && !ended && (uiVisible || pinned || paused || dialog !== null);
+  // MIDI clock in charge + "lock to the beat": images change exactly on the beat
+  const lockMode = music.enabled && music.source === "midi" && music.lock && midi.receiving;
 
   // Auto-advance (waits while you hold, draw, rate, or the dialog is open)
   useEffect(() => {
     if (!cur || timerHalted) return;
     if (order.length < 2 && !settings.endScreen) return;
+
+    if (lockMode) {
+      // count MIDI ticks (24 per beat); the timer is only a safety net if the clock dies mid-image
+      const need = (cur.finishing ? music.finishBeats : music.beatsPerImage) * 24;
+      let n = 0;
+      const off = midiClock.onTick(() => {
+        if (++n >= need) { off(); goNext(); }
+      });
+      const watchdog = window.setTimeout(() => { off(); goNext(); }, cur.seconds * 1500 + 500);
+      return () => { off(); clearTimeout(watchdog); };
+    }
+
     const t = window.setTimeout(() => goNext(), cur.seconds * 1000);
     return () => clearTimeout(t);
-  }, [cur, timerHalted, order, goNext, settings.endScreen]);
+  }, [cur, timerHalted, order, goNext, settings.endScreen, lockMode, music.beatsPerImage, music.finishBeats]);
 
   useEffect(() => {
     if (!prev) return;
@@ -262,8 +286,18 @@ export function Slideshow({ gallery, onClose }: Props) {
       handy.pause();
       return;
     }
-    handy.playSlide(cur.seconds * 1000, cur.serial, cur.finishing);
+    // with a live MIDI clock the image can run a little long, so plan the strokes a little longer too
+    handy.playSlide(cur.seconds * 1000 * (midiInCharge() ? 1.3 : 1), cur.serial, cur.finishing);
   }, [cur?.serial, handyHalted, handyCfg.enabled, gestures.endTick]);
+
+  // --- Music: MIDI access, and Start/Stop from the DAW -----------------------
+  useEffect(() => {
+    if (music.enabled && music.source === "midi") midiClock.enable();
+  }, [music.enabled, music.source]);
+  useEffect(() => {
+    if (!music.enabled || music.source !== "midi" || !music.transport) return;
+    return midiClock.onTransport((t) => setPaused(t === "stop"));
+  }, [music.enabled, music.source, music.transport]);
 
   // --- Fullscreen + wake lock -------------------------------------------
   useEffect(() => {
@@ -284,7 +318,7 @@ export function Slideshow({ gallery, onClose }: Props) {
   // --- Keyboard ----------------------------------------------------------
   const DURATIONS = [3, 5, 8, 12, 20, 30];
   const act = useRef<any>({});
-  act.current = { dialog, ended, goNext, goPrev, addO, rate, poke };
+  act.current = { dialog, ended, started, goNext, goPrev, addO, rate, poke };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const a = act.current;
@@ -294,7 +328,7 @@ export function Slideshow({ gallery, onClose }: Props) {
         return;
       }
       const el = e.target as HTMLElement;
-      if (a.dialog !== null || a.ended || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (a.dialog !== null || a.ended || !a.started || e.ctrlKey || e.metaKey || e.altKey) return;
       if (["INPUT", "SELECT", "TEXTAREA", "CANVAS"].includes(el?.tagName)) return;
       const k = e.key.toLowerCase();
       if (k === "arrowright") a.goNext();
@@ -305,6 +339,14 @@ export function Slideshow({ gallery, onClose }: Props) {
       else if (k === "h") setPinned((p: boolean) => !p);
       else if (k === "s") setDialog("look");
       else if (k === "?") setDialog("keys");
+      else if (k === "t") {
+        if (midiInCharge()) say("The MIDI clock sets the tempo");
+        else {
+          const b = tapTempo();
+          if (!musicSettings.get().enabled) musicSettings.patch({ enabled: true, source: "tap" }); // tapping turns tap tempo on
+          say(b ? `${b} BPM` : "Tap again…");
+        }
+      }
       else if (k === "d") handySettings.patch({ enabled: !handySettings.get().enabled });
       else if (k === "+" || k === "=" || k === "-") {
         const cur = settingsStore.get().duration;
@@ -358,7 +400,7 @@ export function Slideshow({ gallery, onClose }: Props) {
   const node = (
     <div
       ref={rootRef}
-      className={"kbg-overlay" + (hudVisible ? " kbg-ui" : "") + (gv.active ? " kbg-dragging" : "") + (ended ? " kbg-ended" : "")}
+      className={"kbg-overlay" + (hudVisible ? " kbg-ui" : "") + (gv.active ? " kbg-dragging" : "") + (ended || !started ? " kbg-ended" : "")}
       onPointerDown={gestures.handlers.onPointerDown}
       onPointerMove={(e: any) => {
         if (!gestures.handlers.onPointerMove(e)) hover(e);
@@ -370,7 +412,7 @@ export function Slideshow({ gallery, onClose }: Props) {
         <SlideView key={s.serial} slide={s} leaving={!cur || s.serial !== cur.serial} settings={settings} paused={timerHalted} />
       ))}
 
-      {!cur && !error && <div className="kbg-msg">Loading…</div>}
+      {started && !cur && !error && <div className="kbg-msg">Loading…</div>}
       {error && <div className="kbg-msg">{error}</div>}
 
       <OBurst serial={burst} slide={cur} />
@@ -423,6 +465,12 @@ export function Slideshow({ gallery, onClose }: Props) {
           <span className={"kbg-dot kbg-dot-" + dots[handyDot]} />
           Handy
         </button>
+        {music.enabled && (
+          <button className="kbg-btn kbg-btn-wide" title="Music tempo (tap it with T)" onClick={() => setDialog("music")}>
+            <span className={"kbg-dot kbg-dot-" + (music.source === "midi" ? (midi.receiving ? "green" : "orange") : "green")} />
+            ♪ {Math.round(currentBpm())}
+          </button>
+        )}
         <button className="kbg-btn" title="Settings (S) - keys: ?" onClick={() => setDialog("look")}>⚙</button>
       </div>
 
@@ -430,6 +478,10 @@ export function Slideshow({ gallery, onClose }: Props) {
         <div className="kbg-handy-err" onClick={() => setDialog("handy")}>
           Handy: {handyState.message} (click for settings)
         </div>
+      )}
+
+      {!started && !error && (
+        <GetReady key={active.id} gallery={active} images={images} seconds={settings.getReadySeconds} onStart={() => setReady(true)} />
       )}
 
       {ended && (

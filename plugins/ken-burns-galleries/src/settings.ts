@@ -24,6 +24,8 @@ export interface Settings {
   edgeSwipe: boolean; // move the mouse to the left/right edge = previous/next
   gestures: boolean; // hold = o, draw circles = hearts
   endScreen: boolean; // after the last image: pick the next show
+  getReady: boolean; // show the "Get ready" page before a gallery starts
+  getReadySeconds: number; // 0 = wait for a click
   finishing: {
     enabled: boolean;
     percent: number; // last N% of the gallery
@@ -47,6 +49,8 @@ export const DEFAULT_SETTINGS: Settings = {
   edgeSwipe: true,
   gestures: true,
   endScreen: true,
+  getReady: true,
+  getReadySeconds: 8,
   finishing: { enabled: false, percent: 15, duration: 5 },
 };
 

@@ -205,6 +205,13 @@
       }
     }
   }
+  async function fetchGalleryPeople(id) {
+    const d = await gql(
+      `query KbgPeople($id: ID!) { findGallery(id: $id) { performers { id name image_path gender country } } }`,
+      { id }
+    );
+    return d.findGallery?.performers ?? [];
+  }
 
   const base = (p) => p ? p.split(/[\\/]/).filter(Boolean).pop() : void 0;
   function galleryTitle(g) {
@@ -443,7 +450,7 @@
   const Y = (y) => H - PAD - y * (H - 2 * PAD);
   const unX = (px) => (px - PAD) / (W - 2 * PAD);
   const unY = (py) => (H - PAD - py) / (H - 2 * PAD);
-  const clamp$1 = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const clamp$2 = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
   const MIN_GAP = 0.015;
   function CurveEditor({ pattern, cycleMs, onChange }) {
     const canvas = useRef(null);
@@ -543,13 +550,13 @@
       if (i === null) return;
       const { px, py } = toLocal(e);
       const pts = latest.current.points.map((q) => ({ ...q }));
-      const y = clamp$1(unY(py), 0, 1);
+      const y = clamp$2(unY(py), 0, 1);
       const last = pts.length - 1;
       if (i === 0 || i === last) {
         pts[0].y = y;
         pts[last].y = y;
       } else {
-        pts[i].x = clamp$1(unX(px), pts[i - 1].x + MIN_GAP, pts[i + 1].x - MIN_GAP);
+        pts[i].x = clamp$2(unX(px), pts[i - 1].x + MIN_GAP, pts[i + 1].x - MIN_GAP);
         pts[i].y = y;
       }
       emit(pts);
@@ -564,10 +571,10 @@
         removeAt(i);
         return;
       }
-      const x = clamp$1(unX(px), MIN_GAP, 1 - MIN_GAP);
+      const x = clamp$2(unX(px), MIN_GAP, 1 - MIN_GAP);
       const pts = latest.current.points;
       if (pts.some((q) => Math.abs(q.x - x) < MIN_GAP)) return;
-      emit([...pts, { x, y: clamp$1(unY(py), 0, 1) }].sort((a, b) => a.x - b.x));
+      emit([...pts, { x, y: clamp$2(unY(py), 0, 1) }].sort((a, b) => a.x - b.x));
     };
     return /* @__PURE__ */ h(
       "canvas",
@@ -673,7 +680,7 @@
     return pos >= total - count;
   }
   const rand = (a, b) => a + Math.random() * (b - a);
-  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const clamp$1 = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
   function chooseFit(o, dim) {
     if (o.fit !== "auto") return o.fit;
     if (!dim) return "contain";
@@ -713,15 +720,15 @@
       else hFrac = scrAspect / ia;
       const dx = (focus.x - 0.5) * 100 * wFrac;
       const dy = (focus.y - 0.5) * 100 * hFrac;
-      x1 = clamp(-s1 * dx, -edge(s1), edge(s1));
-      y1 = clamp(-s1 * dy, -edge(s1), edge(s1));
+      x1 = clamp$1(-s1 * dx, -edge(s1), edge(s1));
+      y1 = clamp$1(-s1 * dy, -edge(s1), edge(s1));
       x0 *= 0.3;
       y0 *= 0.3;
     }
     const t = () => rand(-maxTilt, maxTilt);
     return { s0, s1, x0, y0, x1, y1, r0: t(), r1: t() };
   }
-  function buildSlide(serial, pos, total, url, info, s) {
+  function buildSlide(serial, pos, total, url, info, s, secondsFor) {
     const dim = info.dim;
     const o = dim && dim.h > dim.w ? s.portrait : s.landscape;
     const fit = chooseFit(o, dim);
@@ -733,7 +740,7 @@
       url,
       fit,
       finishing,
-      seconds: finishing ? s.finishing.duration : s.duration,
+      seconds: secondsFor ? secondsFor(finishing) : finishing ? s.finishing.duration : s.duration,
       kb: makeKb(o, fit, s.zoomOutChance, s.tiltChance, dim, focus),
       bg: backgroundFor(s, info.colors, fit, dim),
       blur: s.background === "blur"
@@ -809,6 +816,8 @@
     edgeSwipe: true,
     gestures: true,
     endScreen: true,
+    getReady: true,
+    getReadySeconds: 8,
     finishing: { enabled: false, percent: 15, duration: 5 }
   };
   const settingsStore = createStore("kbg:settings", DEFAULT_SETTINGS);
@@ -1158,6 +1167,205 @@
     return { status: handy.status, message: handy.message, pattern: handy.pattern };
   }
 
+  const DEFAULT_MUSIC = {
+    enabled: false,
+    source: "midi",
+    inputId: "",
+    bpm: 120,
+    beatsPerImage: 16,
+    finishBeats: 8,
+    lock: true,
+    transport: false
+  };
+  const musicSettings = createStore("kbg:music", DEFAULT_MUSIC);
+
+  const TICKS_PER_BEAT = 24;
+  const MAX_INTERVALS = 48;
+  const CLOCK_TIMEOUT_MS = 1e3;
+  class MidiClock {
+    constructor() {
+      this.status = "off";
+      this.message = "";
+      this.inputs = [];
+      this.bpm = 0;
+      this.receiving = false;
+      // clock ticks are arriving
+      this.running = false;
+      // the sender said Start/Continue (and not Stop since)
+      this.access = null;
+      this.current = null;
+      this.intervals = [];
+      this.lastTs = 0;
+      this.lastNotify = 0;
+      this.subs = /* @__PURE__ */ new Set();
+      this.tickSubs = /* @__PURE__ */ new Set();
+      this.transportSubs = /* @__PURE__ */ new Set();
+      const ok = typeof navigator !== "undefined" && typeof navigator.requestMIDIAccess === "function";
+      if (!ok) {
+        this.status = "unsupported";
+        this.message = "This browser cannot read MIDI here. Web MIDI needs Chrome, Edge or Firefox, and an https:// or localhost address (not plain http:// on your network). Tap tempo works everywhere.";
+      }
+    }
+    get supported() {
+      return this.status !== "unsupported";
+    }
+    subscribe(fn) {
+      this.subs.add(fn);
+      return () => {
+        this.subs.delete(fn);
+      };
+    }
+    /** Called for every one of the 24 ticks per beat. Keep it cheap. */
+    onTick(fn) {
+      this.tickSubs.add(fn);
+      return () => {
+        this.tickSubs.delete(fn);
+      };
+    }
+    onTransport(fn) {
+      this.transportSubs.add(fn);
+      return () => {
+        this.transportSubs.delete(fn);
+      };
+    }
+    notify(force = false) {
+      const now = Date.now();
+      if (!force && now - this.lastNotify < 250) return;
+      this.lastNotify = now;
+      this.subs.forEach((s) => s());
+    }
+    /** Asks the browser for MIDI access (may show a permission prompt). */
+    async enable() {
+      if (!this.supported || this.access || this.status === "requesting") return;
+      this.status = "requesting";
+      this.notify(true);
+      try {
+        this.access = await navigator.requestMIDIAccess({ sysex: false });
+        this.status = "ready";
+        this.message = "";
+        this.access.onstatechange = () => this.refreshInputs();
+        this.refreshInputs();
+        this.watchdog = window.setInterval(() => {
+          if (this.receiving && performance.now() - this.lastTs > CLOCK_TIMEOUT_MS) {
+            this.receiving = false;
+            this.notify(true);
+          }
+        }, 400);
+      } catch (e) {
+        const denied = e?.name === "SecurityError" || e?.name === "NotAllowedError";
+        this.status = denied ? "denied" : "error";
+        this.message = denied ? "MIDI access was not allowed for this page." : String(e?.message ?? e);
+      }
+      this.notify(true);
+    }
+    refreshInputs() {
+      if (!this.access) return;
+      this.inputs = [...this.access.inputs.values()].map((i) => ({ id: i.id, name: i.name || i.id }));
+      const wanted = musicSettings.get().inputId;
+      const pick = this.inputs.find((i) => i.id === wanted) ?? (this.inputs.length === 1 ? this.inputs[0] : void 0);
+      if (pick) this.attach(pick.id);
+      else this.detach();
+      this.notify(true);
+    }
+    detach() {
+      if (this.current) this.current.onmidimessage = null;
+      this.current = null;
+    }
+    attach(id) {
+      this.detach();
+      const input = this.access?.inputs.get(id);
+      if (!input) return;
+      this.current = input;
+      input.onmidimessage = (e) => this.feed(e.data, e.timeStamp);
+      this.intervals = [];
+      this.lastTs = 0;
+    }
+    select(id) {
+      musicSettings.patch({ inputId: id });
+      this.refreshInputs();
+    }
+    /** Handles one raw MIDI message. (Public so it can be tested without a device.) */
+    feed(data, ts) {
+      const status = data[0];
+      if (status === 248) this.clock(ts);
+      else if (status === 250) {
+        this.running = true;
+        this.emitTransport("start");
+      } else if (status === 251) {
+        this.running = true;
+        this.emitTransport("continue");
+      } else if (status === 252) {
+        this.running = false;
+        this.emitTransport("stop");
+      }
+    }
+    emitTransport(t) {
+      this.transportSubs.forEach((s) => s(t));
+      this.notify(true);
+    }
+    clock(ts) {
+      if (this.lastTs && ts - this.lastTs < 500) {
+        this.intervals.push(ts - this.lastTs);
+        if (this.intervals.length > MAX_INTERVALS) this.intervals.shift();
+      } else {
+        this.intervals = [];
+      }
+      this.lastTs = ts;
+      const wasReceiving = this.receiving;
+      this.receiving = true;
+      if (this.intervals.length >= 12) {
+        const sorted = [...this.intervals].sort((a, b) => a - b);
+        const median = sorted[sorted.length >> 1];
+        const bpm = 6e4 / (median * TICKS_PER_BEAT);
+        this.bpm = this.bpm && Math.abs(this.bpm - bpm) < this.bpm * 0.25 ? this.bpm * 0.6 + bpm * 0.4 : bpm;
+      }
+      this.tickSubs.forEach((s) => s());
+      this.notify(!wasReceiving);
+    }
+  }
+  const midiClock = new MidiClock();
+  function useMidi() {
+    const [, force] = useState(0);
+    useEffect(() => midiClock.subscribe(() => force((n) => n + 1)), []);
+    return {
+      supported: midiClock.supported,
+      status: midiClock.status,
+      message: midiClock.message,
+      inputs: midiClock.inputs,
+      bpm: midiClock.bpm,
+      receiving: midiClock.receiving,
+      running: midiClock.running
+    };
+  }
+
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  function currentBpm() {
+    const s = musicSettings.get();
+    if (s.source === "midi" && midiClock.receiving && midiClock.bpm > 0) return midiClock.bpm;
+    return s.bpm;
+  }
+  const midiInCharge = () => {
+    const s = musicSettings.get();
+    return s.enabled && s.source === "midi" && midiClock.receiving;
+  };
+  function secondsFor(finishing, fallback) {
+    const s = musicSettings.get();
+    if (!s.enabled) return fallback;
+    const beats = finishing ? s.finishBeats : s.beatsPerImage;
+    return clamp(beats * 60 / currentBpm(), 1, 120);
+  }
+  let taps = [];
+  function tapTempo(now = performance.now()) {
+    if (taps.length && now - taps[taps.length - 1] > 2500) taps = [];
+    taps.push(now);
+    taps = taps.slice(-7);
+    if (taps.length < 2) return null;
+    const avg = (taps[taps.length - 1] - taps[0]) / (taps.length - 1);
+    const bpm = clamp(Math.round(6e4 / avg * 10) / 10, 30, 300);
+    musicSettings.patch({ bpm });
+    return bpm;
+  }
+
   function OrientBlock({ title, o, onChange }) {
     return /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, title), /* @__PURE__ */ h(Range, { label: "Zoom from", value: o.zoomMin, min: 1, max: 1.6, step: 0.01, unit: "\xD7", onChange: (v) => onChange({ zoomMin: v }) }), /* @__PURE__ */ h(Range, { label: "Zoom to", value: o.zoomMax, min: 1, max: 2, step: 0.01, unit: "\xD7", onChange: (v) => onChange({ zoomMax: v }) }), /* @__PURE__ */ h(Range, { label: "Pan", value: o.pan, min: 0, max: 150, unit: "%", onChange: (v) => onChange({ pan: v }) }), /* @__PURE__ */ h(Range, { label: "Tilt", value: o.tilt, min: 0, max: 8, step: 0.5, unit: "\xB0", onChange: (v) => onChange({ tilt: v }) }), /* @__PURE__ */ h(
       Select,
@@ -1207,7 +1415,7 @@
           { value: "keys", label: "Only with the H key (or when paused)" }
         ]
       }
-    ), /* @__PURE__ */ h(Check, { label: "Mouse to the left/right edge = previous/next", checked: s.edgeSwipe, onChange: (v) => set({ edgeSwipe: v }) }), /* @__PURE__ */ h(Check, { label: "Hold the mouse button = o, draw circles = hearts", checked: s.gestures, onChange: (v) => set({ gestures: v }) }), /* @__PURE__ */ h(Range, { label: "Hold for o", value: s.oHoldSeconds, min: 2, max: 10, unit: " s", onChange: (v) => set({ oHoldSeconds: v }) }), /* @__PURE__ */ h(Check, { label: "Choose the next show after the last image", checked: s.endScreen, onChange: (v) => set({ endScreen: v }) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Finishing mode"), /* @__PURE__ */ h(
+    ), /* @__PURE__ */ h(Check, { label: "Mouse to the left/right edge = previous/next", checked: s.edgeSwipe, onChange: (v) => set({ edgeSwipe: v }) }), /* @__PURE__ */ h(Check, { label: "Hold the mouse button = o, draw circles = hearts", checked: s.gestures, onChange: (v) => set({ gestures: v }) }), /* @__PURE__ */ h(Range, { label: "Hold for o", value: s.oHoldSeconds, min: 2, max: 10, unit: " s", onChange: (v) => set({ oHoldSeconds: v }) }), /* @__PURE__ */ h(Check, { label: "Choose the next show after the last image", checked: s.endScreen, onChange: (v) => set({ endScreen: v }) }), /* @__PURE__ */ h(Check, { label: "Show the Get ready page before a gallery starts", checked: s.getReady, onChange: (v) => set({ getReady: v }) }), s.getReady && /* @__PURE__ */ h(Range, { label: "Start after", value: s.getReadySeconds, min: 0, max: 20, unit: " s", onChange: (v) => set({ getReadySeconds: v }) }), s.getReady && s.getReadySeconds === 0 && /* @__PURE__ */ h("p", { className: "kbg-note" }, "0 = wait until you click or press Enter.")), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Finishing mode"), /* @__PURE__ */ h(
       Check,
       {
         label: "Speed up (or slow down) at the end of the gallery",
@@ -1238,7 +1446,7 @@
     return /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("p", { className: "kbg-note" }, "Controls a Handy 2 through Handy's cloud (API v3). The slide change is beat 1 of the curve, which then repeats. Start with a small range and a low max speed."), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Connection"), /* @__PURE__ */ h(TextField, { label: "Application ID", value: s.appId, onChange: (v) => set({ appId: v.trim() }), placeholder: "from your Handy account (API key)" }), /* @__PURE__ */ h(TextField, { label: "Connection key", type: "password", value: s.connectionKey, onChange: (v) => set({ connectionKey: v.trim() }) }), /* @__PURE__ */ h("div", { className: "kbg-set-row kbg-set-actions" }, /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", onClick: useStashKey }, "Use the key from Stash"), /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", onClick: () => handy.connect() }, "Connect / test"), /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", onClick: async () => {
       setDiag("Running\u2026");
       setDiag((await handy.diagnose()).join("\n"));
-    } }, "Diagnose"), /* @__PURE__ */ h("span", { className: "kbg-dot kbg-dot-" + dot[st.status] }), /* @__PURE__ */ h("span", { className: "kbg-status" }, st.status, st.message ? ` - ${st.message}` : "")), keyMsg && /* @__PURE__ */ h("p", { className: "kbg-note" }, keyMsg), diag && /* @__PURE__ */ h("pre", { className: "kbg-diag" }, diag), /* @__PURE__ */ h(TextField, { label: "API address", value: s.apiBase, onChange: (v) => set({ apiBase: v.trim() }) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Motion"), /* @__PURE__ */ h(Check, { label: "Handy on during slideshows", checked: s.enabled, onChange: (v) => set({ enabled: v }) }), /* @__PURE__ */ h(Range, { label: "Lowest point", value: s.rangeMin, min: 0, max: 95, unit: "%", onChange: (v) => set({ rangeMin: Math.min(v, s.rangeMax - 5) }) }), /* @__PURE__ */ h(Range, { label: "Highest point", value: s.rangeMax, min: 5, max: 100, unit: "%", onChange: (v) => set({ rangeMax: Math.max(v, s.rangeMin + 5) }) }), /* @__PURE__ */ h(Range, { label: "Max speed", value: s.maxSpeed, min: 50, max: 400, step: 10, unit: "%/s", onChange: (v) => set({ maxSpeed: v }) }), /* @__PURE__ */ h(Range, { label: "Strokes per image", value: s.cyclesPerSlide, min: 1, max: 12, onChange: (v) => set({ cyclesPerSlide: v }) }), /* @__PURE__ */ h(Range, { label: "Sync delay", value: Math.max(700, s.latencyMs), min: 700, max: 2e3, step: 50, unit: " ms", onChange: (v) => set({ latencyMs: v }) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Curves"), /* @__PURE__ */ h(
+    } }, "Diagnose"), /* @__PURE__ */ h("span", { className: "kbg-dot kbg-dot-" + dot[st.status] }), /* @__PURE__ */ h("span", { className: "kbg-status" }, st.status, st.message ? ` - ${st.message}` : "")), keyMsg && /* @__PURE__ */ h("p", { className: "kbg-note" }, keyMsg), diag && /* @__PURE__ */ h("pre", { className: "kbg-diag" }, diag), /* @__PURE__ */ h(TextField, { label: "API address", value: s.apiBase, onChange: (v) => set({ apiBase: v.trim() }) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Motion"), /* @__PURE__ */ h(Check, { label: "Handy on during slideshows", checked: s.enabled, onChange: (v) => set({ enabled: v }) }), /* @__PURE__ */ h(Range, { label: "Lowest point", value: s.rangeMin, min: 0, max: 95, unit: "%", onChange: (v) => set({ rangeMin: Math.min(v, s.rangeMax - 5) }) }), /* @__PURE__ */ h(Range, { label: "Highest point", value: s.rangeMax, min: 5, max: 100, unit: "%", onChange: (v) => set({ rangeMax: Math.max(v, s.rangeMin + 5) }) }), /* @__PURE__ */ h(Range, { label: "Max speed", value: s.maxSpeed, min: 50, max: 400, step: 10, unit: "%/s", onChange: (v) => set({ maxSpeed: v }) }), /* @__PURE__ */ h(Range, { label: "Strokes per image", value: s.cyclesPerSlide, min: 1, max: 32, onChange: (v) => set({ cyclesPerSlide: v }) }), /* @__PURE__ */ h(Range, { label: "Sync delay", value: Math.max(700, s.latencyMs), min: 700, max: 2e3, step: 50, unit: " ms", onChange: (v) => set({ latencyMs: v }) })), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Curves"), /* @__PURE__ */ h(
       Select,
       {
         label: "Use",
@@ -1266,7 +1474,7 @@
         onChange: (v) => set({ finishPatternId: v }),
         options: [{ value: "", label: "Same as above" }, ...s.patterns.map((p) => ({ value: p.id, label: p.name }))]
       }
-    ), s.finishPatternId !== "" && /* @__PURE__ */ h(Range, { label: "Finishing strokes/image", value: s.finishCycles, min: 0, max: 24, onChange: (v) => set({ finishCycles: v }) }), s.finishPatternId !== "" && s.finishCycles === 0 && /* @__PURE__ */ h("p", { className: "kbg-note" }, "0 = same number of strokes per image as normal."), /* @__PURE__ */ h("div", { className: "kbg-set-row kbg-set-actions" }, /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", onClick: goPatterns }, "Edit curves\u2026"), /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", disabled: !active, onClick: () => active && handy.test(active) }, "Test 8 s"), /* @__PURE__ */ h("button", { className: "btn btn-danger btn-sm", onClick: () => handy.panic() }, "STOP"), st.pattern && st.status === "playing" && /* @__PURE__ */ h("span", { className: "kbg-status" }, "playing: ", st.pattern))));
+    ), s.finishPatternId !== "" && /* @__PURE__ */ h(Range, { label: "Finishing strokes/image", value: s.finishCycles, min: 0, max: 32, onChange: (v) => set({ finishCycles: v }) }), s.finishPatternId !== "" && s.finishCycles === 0 && /* @__PURE__ */ h("p", { className: "kbg-note" }, "0 = same number of strokes per image as normal."), /* @__PURE__ */ h("div", { className: "kbg-set-row kbg-set-actions" }, /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", onClick: goPatterns }, "Edit curves\u2026"), /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", disabled: !active, onClick: () => active && handy.test(active) }, "Test 8 s"), /* @__PURE__ */ h("button", { className: "btn btn-danger btn-sm", onClick: () => handy.panic() }, "STOP"), st.pattern && st.status === "playing" && /* @__PURE__ */ h("span", { className: "kbg-status" }, "playing: ", st.pattern))));
   }
   function PatternsTab() {
     const s = handySettings.use();
@@ -1293,6 +1501,46 @@
       if (pr) replace({ ...pattern, smooth: pr.smooth, points: pr.points.map((q) => ({ ...q })) });
     } }, /* @__PURE__ */ h("option", { value: "" }, "Replace with preset\u2026"), PRESETS.map((x) => /* @__PURE__ */ h("option", { key: x.name, value: x.name }, x.name))), /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", onClick: () => handy.test(pattern) }, "Test 8 s"), /* @__PURE__ */ h("button", { className: "btn btn-danger btn-sm", onClick: () => handy.panic() }, "STOP")));
   }
+  function MusicTab() {
+    const m = musicSettings.use();
+    const midi = useMidi();
+    const set = (p) => musicSettings.patch(p);
+    const live = m.source === "midi" && midi.receiving && midi.bpm > 0;
+    const bpm = live ? midi.bpm : m.bpm;
+    const secs = (beats) => Math.min(120, Math.max(1, beats * 60 / bpm));
+    let status = "";
+    if (m.source === "midi" && midi.supported) {
+      if (midi.status === "off") status = "Press \u201CConnect MIDI\u201D to let the browser see your MIDI devices.";
+      else if (midi.status === "requesting") status = "Waiting for permission\u2026";
+      else if (midi.status === "denied" || midi.status === "error") status = midi.message;
+      else if (!midi.inputs.length) status = "No MIDI inputs found. Start your music program or connect the device.";
+      else if (midi.receiving) status = `Receiving MIDI clock: ${midi.bpm ? midi.bpm.toFixed(1) : "\u2026"} BPM${midi.running ? " (playing)" : ""}`;
+      else status = "Connected, but no clock yet. Switch on \u201Csend MIDI clock\u201D in the sender.";
+    }
+    return /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("p", { className: "kbg-note" }, "Let the music decide how long each image is shown. The tempo comes from a MIDI clock (a DJ program, a DAW or a drum machine) or from tapping along (key T)."), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Tempo"), /* @__PURE__ */ h(Check, { label: "Follow the music", checked: m.enabled, onChange: (v) => {
+      set({ enabled: v });
+      if (v && m.source === "midi") midiClock.enable();
+    } }), /* @__PURE__ */ h(
+      Select,
+      {
+        label: "Tempo from",
+        value: m.source,
+        onChange: (v) => {
+          set({ source: v });
+          if (v === "midi") midiClock.enable();
+        },
+        options: [{ value: "midi", label: "MIDI clock" }, { value: "tap", label: "Tap / manual tempo" }]
+      }
+    ), m.source === "midi" && !midi.supported && /* @__PURE__ */ h("p", { className: "kbg-note" }, midi.message), m.source === "midi" && midi.supported && /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("div", { className: "kbg-set-row kbg-set-actions" }, /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", onClick: () => midiClock.enable() }, "Connect MIDI"), /* @__PURE__ */ h("span", { className: "kbg-dot kbg-dot-" + (midi.receiving ? "green" : midi.status === "ready" ? "orange" : "grey") }), /* @__PURE__ */ h("span", { className: "kbg-status" }, status)), midi.inputs.length > 0 && /* @__PURE__ */ h(
+      Select,
+      {
+        label: "MIDI input",
+        value: m.inputId && midi.inputs.some((i) => i.id === m.inputId) ? m.inputId : midi.inputs[0].id,
+        onChange: (v) => midiClock.select(v),
+        options: midi.inputs.map((i) => ({ value: i.id, label: i.name }))
+      }
+    )), /* @__PURE__ */ h(Range, { label: m.source === "midi" ? "Fallback tempo" : "Tempo", value: Math.round(m.bpm), min: 40, max: 220, unit: " BPM", onChange: (v) => set({ bpm: v }) }), /* @__PURE__ */ h("div", { className: "kbg-set-row kbg-set-actions" }, /* @__PURE__ */ h("button", { className: "btn btn-secondary btn-sm", onClick: () => tapTempo() }, "Tap tempo (T)"), /* @__PURE__ */ h("span", { className: "kbg-status" }, live ? "The MIDI clock is in charge while it is running." : `Using ${Math.round(m.bpm)} BPM`))), /* @__PURE__ */ h("div", { className: "kbg-set-block" }, /* @__PURE__ */ h("h4", null, "Images"), /* @__PURE__ */ h(Range, { label: "Beats per image", value: m.beatsPerImage, min: 1, max: 64, onChange: (v) => set({ beatsPerImage: v }) }), /* @__PURE__ */ h(Range, { label: "Beats per image (finishing)", value: m.finishBeats, min: 1, max: 64, onChange: (v) => set({ finishBeats: v }) }), /* @__PURE__ */ h("p", { className: "kbg-note" }, "At ", bpm.toFixed(0), " BPM: ", m.beatsPerImage, " beats = ", secs(m.beatsPerImage).toFixed(1), " s per image (", m.finishBeats, " beats = ", secs(m.finishBeats).toFixed(1), " s while finishing). The Handy strokes per image follow along, so a stroke every beat is \u201Cstrokes per image = beats per image\u201D."), m.source === "midi" && /* @__PURE__ */ h("div", null, /* @__PURE__ */ h(Check, { label: "Change image exactly on the beat", checked: m.lock, onChange: (v) => set({ lock: v }) }), /* @__PURE__ */ h(Check, { label: "MIDI Start / Stop = play / pause", checked: m.transport, onChange: (v) => set({ transport: v }) }))), /* @__PURE__ */ h("p", { className: "kbg-note" }, "MIDI in the browser needs Chrome, Edge or Firefox on an https:// or localhost address, and not Safari/iPhone. Route the clock from your program to a virtual MIDI port (IAC Driver on Mac, loopMIDI on Windows) and pick it here."));
+  }
   const KEYS = [
     ["Space", "Pause / play"],
     ["\u2190 / \u2192", "Previous / next image"],
@@ -1302,6 +1550,7 @@
     ["H", "Show / hide the controls"],
     ["S", "Settings"],
     ["D", "Handy on / off"],
+    ["T", "Tap the tempo (switches on tap tempo)"],
     ["+ / \u2212", "Longer / shorter time per image"],
     ["?", "This list"],
     ["Esc", "Close the dialog, then the slideshow"],
@@ -1312,8 +1561,8 @@
   }
   function SettingsDialog({ onClose, initialTab = "look" }) {
     const [tab, setTab] = useState(initialTab);
-    const tabs = [["look", "Look"], ["handy", "Handy"], ["patterns", "Curves"], ["keys", "Keys"]];
-    return /* @__PURE__ */ h("div", { className: "kbg-dialog-back", onMouseDown: onClose }, /* @__PURE__ */ h("div", { className: "kbg-dialog", onMouseDown: (e) => e.stopPropagation() }, /* @__PURE__ */ h("div", { className: "kbg-dialog-head" }, /* @__PURE__ */ h("div", { className: "kbg-tabs" }, tabs.map(([id, label]) => /* @__PURE__ */ h("button", { key: id, className: "kbg-tab" + (tab === id ? " kbg-tab-on" : ""), onClick: () => setTab(id) }, label))), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Close", onClick: onClose }, "\u2715")), /* @__PURE__ */ h("div", { className: "kbg-dialog-body" }, tab === "look" && /* @__PURE__ */ h(LookTab, null), tab === "handy" && /* @__PURE__ */ h(HandyTab, { goPatterns: () => setTab("patterns") }), tab === "patterns" && /* @__PURE__ */ h(PatternsTab, null), tab === "keys" && /* @__PURE__ */ h(KeysTab, null))));
+    const tabs = [["look", "Look"], ["handy", "Handy"], ["patterns", "Curves"], ["music", "Music"], ["keys", "Keys"]];
+    return /* @__PURE__ */ h("div", { className: "kbg-dialog-back", onMouseDown: onClose }, /* @__PURE__ */ h("div", { className: "kbg-dialog", onMouseDown: (e) => e.stopPropagation() }, /* @__PURE__ */ h("div", { className: "kbg-dialog-head" }, /* @__PURE__ */ h("div", { className: "kbg-tabs" }, tabs.map(([id, label]) => /* @__PURE__ */ h("button", { key: id, className: "kbg-tab" + (tab === id ? " kbg-tab-on" : ""), onClick: () => setTab(id) }, label))), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Close", onClick: onClose }, "\u2715")), /* @__PURE__ */ h("div", { className: "kbg-dialog-body" }, tab === "look" && /* @__PURE__ */ h(LookTab, null), tab === "handy" && /* @__PURE__ */ h(HandyTab, { goPatterns: () => setTab("patterns") }), tab === "patterns" && /* @__PURE__ */ h(PatternsTab, null), tab === "music" && /* @__PURE__ */ h(MusicTab, null), tab === "keys" && /* @__PURE__ */ h(KeysTab, null))));
   }
 
   const REV_PER_HEART = 0.8;
@@ -1559,7 +1808,7 @@
   function fillPhrase(tpl, vars) {
     return tpl.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""));
   }
-  function joinNames(names) {
+  function joinNames$1(names) {
     if (names.length <= 1) return names.join("");
     return names.slice(0, -1).join(", ") + " & " + names[names.length - 1];
   }
@@ -1661,7 +1910,7 @@
         hearts: Math.round((g.rating100 ?? 0) / 20 * 10) / 10
       });
       const performers = (g.performers ?? []).slice(0, 3);
-      const names = joinNames(performers.map((p) => firstName(p.name)));
+      const names = joinNames$1(performers.map((p) => firstName(p.name)));
       return {
         gallery: g,
         title: names ? `${galleryTitle(g)} with ${names}` : galleryTitle(g),
@@ -1696,6 +1945,145 @@
       return () => window.removeEventListener("keydown", onKey);
     }, [onPick, onReplay]);
     return /* @__PURE__ */ h("div", { className: "kbg-next" }, /* @__PURE__ */ h("h2", null, "Choose next show"), !options && !error && /* @__PURE__ */ h("p", { className: "kbg-next-msg" }, "Finding something good\u2026"), error && /* @__PURE__ */ h("p", { className: "kbg-next-msg" }, "Could not find suggestions: ", error), options && !options.length && /* @__PURE__ */ h("p", { className: "kbg-next-msg" }, "No other galleries found."), /* @__PURE__ */ h("div", { className: "kbg-next-grid" }, options?.map((o, i) => /* @__PURE__ */ h("button", { key: o.gallery.id, className: "kbg-next-card", onClick: () => onPick(o.gallery) }, /* @__PURE__ */ h("img", { className: "kbg-next-bg", src: o.image, alt: "", draggable: false }), /* @__PURE__ */ h("div", { className: "kbg-next-top" }, o.performers.map((p) => /* @__PURE__ */ h("div", { key: p.id, className: "kbg-next-perf" }, /* @__PURE__ */ h("img", { src: p.image_path ?? "", alt: "", draggable: false }), /* @__PURE__ */ h("span", null, firstName(p.name))))), /* @__PURE__ */ h("div", { className: "kbg-next-bottom" }, /* @__PURE__ */ h("div", { className: "kbg-next-title" }, o.title), /* @__PURE__ */ h("div", { className: "kbg-next-reason" }, "(", o.reason, ")")), /* @__PURE__ */ h("span", { className: "kbg-next-key" }, i + 1)))), /* @__PURE__ */ h("div", { className: "kbg-next-actions" }, /* @__PURE__ */ h("button", { className: "btn btn-secondary", onClick: onReplay }, "\u21BA Replay (R)"), /* @__PURE__ */ h("button", { className: "btn btn-secondary", onClick: onClose }, "Close (Esc)")));
+  }
+
+  const TABLE = `GB|UK|united kingdom,uk,great britain,england,scotland,wales,northern ireland,gb
+US|USA|united states,united states of america,usa,us,america
+CA|Canada|canada
+AU|Australia|australia
+NZ|New Zealand|new zealand
+IE|Ireland|ireland
+FR|France|france
+DE|Germany|germany,deutschland
+ES|Spain|spain,espa\xF1a
+IT|Italy|italy,italia
+PT|Portugal|portugal
+NL|Netherlands|netherlands,the netherlands,holland
+BE|Belgium|belgium
+CH|Switzerland|switzerland
+AT|Austria|austria
+SE|Sweden|sweden
+NO|Norway|norway
+DK|Denmark|denmark,danmark
+FI|Finland|finland
+IS|Iceland|iceland
+PL|Poland|poland
+CZ|Czechia|czech republic,czechia,czech
+SK|Slovakia|slovakia
+HU|Hungary|hungary
+RO|Romania|romania
+BG|Bulgaria|bulgaria
+GR|Greece|greece
+TR|Turkey|turkey,t\xFCrkiye
+RU|Russia|russia,russian federation
+UA|Ukraine|ukraine
+BY|Belarus|belarus
+LT|Lithuania|lithuania
+LV|Latvia|latvia
+EE|Estonia|estonia
+HR|Croatia|croatia
+RS|Serbia|serbia
+SI|Slovenia|slovenia
+BA|Bosnia|bosnia and herzegovina,bosnia
+JP|Japan|japan
+KR|South Korea|south korea,korea,republic of korea
+CN|China|china
+TW|Taiwan|taiwan
+HK|Hong Kong|hong kong
+TH|Thailand|thailand
+VN|Vietnam|vietnam,viet nam
+PH|Philippines|philippines
+ID|Indonesia|indonesia
+MY|Malaysia|malaysia
+SG|Singapore|singapore
+IN|India|india
+BR|Brazil|brazil,brasil
+AR|Argentina|argentina
+CL|Chile|chile
+CO|Colombia|colombia
+MX|Mexico|mexico,m\xE9xico
+VE|Venezuela|venezuela
+PE|Peru|peru
+CU|Cuba|cuba
+DO|Dominican Republic|dominican republic
+ZA|South Africa|south africa
+EG|Egypt|egypt
+IL|Israel|israel
+AE|UAE|united arab emirates,uae`;
+  const BY_ALIAS = /* @__PURE__ */ new Map();
+  for (const line of TABLE.split("\n")) {
+    const [iso, label, aliases] = line.split("|");
+    for (const a of aliases.split(",")) BY_ALIAS.set(a.trim(), { iso, label });
+  }
+  const flagOf = (iso) => String.fromCodePoint(...[...iso.toUpperCase()].map((c) => 127462 + c.charCodeAt(0) - 65));
+  function countryInfo(raw) {
+    const name = (raw ?? "").trim();
+    if (!name) return null;
+    const hit = BY_ALIAS.get(name.toLowerCase());
+    if (hit) return { flag: flagOf(hit.iso), label: hit.label };
+    if (/^[a-z]{2}$/i.test(name)) return { flag: flagOf(name), label: name.toUpperCase() };
+    return { flag: "", label: name };
+  }
+
+  const joinNames = (names) => names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " & " + names[names.length - 1];
+  function GetReady({ gallery, images, seconds, onStart }) {
+    const [people, setPeople] = useState(null);
+    const [left, setLeft] = useState(seconds);
+    const started = useRef(false);
+    const start = () => {
+      if (started.current || !images) return;
+      started.current = true;
+      onStart();
+    };
+    const startRef = useRef(start);
+    startRef.current = start;
+    useEffect(() => {
+      let cancelled = false;
+      fetchGalleryPeople(gallery.id).then((p) => !cancelled && setPeople(p)).catch(() => !cancelled && setPeople([]));
+      return () => {
+        cancelled = true;
+      };
+    }, [gallery.id]);
+    useEffect(() => {
+      if (!images || seconds <= 0) return;
+      const t0 = performance.now();
+      const id = window.setInterval(() => {
+        const rest = seconds - (performance.now() - t0) / 1e3;
+        setLeft(Math.max(0, rest));
+        if (rest <= 0) {
+          clearInterval(id);
+          startRef.current();
+        }
+      }, 200);
+      return () => clearInterval(id);
+    }, [images, seconds]);
+    useEffect(() => {
+      const onKey = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          startRef.current();
+        }
+      };
+      window.addEventListener("keydown", onKey);
+      return () => window.removeEventListener("keydown", onKey);
+    }, []);
+    const lead = people?.[0];
+    const names = (people ?? []).slice(0, 3).map((p) => firstName(p.name));
+    const who = joinNames(names);
+    const sameCountry = !!people && people.every((p) => (p.country ?? "") === (lead?.country ?? ""));
+    const country = lead && sameCountry ? countryInfo(lead.country) : null;
+    const title = galleryTitle(gallery);
+    const photo = lead?.image_path || gallery.paths.cover;
+    const n = images?.length ?? 0;
+    const picks = images ? [.../* @__PURE__ */ new Set([0, Math.floor((n - 1) / 2), n - 1])].map((i, k, arr) => ({
+      img: images[i],
+      label: arr.length === 1 ? "THE SHOT" : k === 0 ? "OPENING" : k === arr.length - 1 ? "FINALE" : "MIDDLE",
+      mid: arr.length === 3 && k === 1
+    })) : [];
+    return /* @__PURE__ */ h("div", { className: "kbg-ready", onClick: () => start() }, /* @__PURE__ */ h("div", { className: "kbg-ready-stars" }), /* @__PURE__ */ h("div", { className: "kbg-ready-blob kbg-ready-blob-a" }), /* @__PURE__ */ h("div", { className: "kbg-ready-blob kbg-ready-blob-b" }), /* @__PURE__ */ h("div", { className: "kbg-ready-inner" }, /* @__PURE__ */ h("div", { className: "kbg-ready-kicker kbg-chrome" }, "\u2726 GET READY \u2726"), /* @__PURE__ */ h("div", { className: "kbg-ready-profile" }, /* @__PURE__ */ h("div", { className: "kbg-ready-ring" }, /* @__PURE__ */ h("img", { src: photo, alt: "", draggable: false })), country && /* @__PURE__ */ h("div", { className: "kbg-ready-country" }, country.flag && /* @__PURE__ */ h("span", null, country.flag), " ", country.label)), /* @__PURE__ */ h("h1", { className: "kbg-ready-headline" }, who && /* @__PURE__ */ h("span", { className: "kbg-ready-who" }, who), who && country && /* @__PURE__ */ h("span", { className: "kbg-ready-from" }, " from ", country.label), who && /* @__PURE__ */ h("span", { className: "kbg-ready-in" }, " in "), /* @__PURE__ */ h("span", { className: "kbg-ready-title kbg-chrome" }, title)), /* @__PURE__ */ h("div", { className: "kbg-ready-shots" }, !images && /* @__PURE__ */ h("div", { className: "kbg-ready-loading" }, "Loading\u2026"), picks.map((p) => /* @__PURE__ */ h("figure", { key: p.img.id, className: "kbg-ready-shot" + (p.mid ? " kbg-ready-shot-mid" : "") }, /* @__PURE__ */ h("img", { src: p.img.url, alt: "", draggable: false }), /* @__PURE__ */ h("figcaption", null, p.label)))), /* @__PURE__ */ h("div", { className: "kbg-ready-go" }, /* @__PURE__ */ h("button", { className: "kbg-ready-btn", disabled: !images, onClick: (e) => {
+      e.stopPropagation();
+      start();
+    } }, "BLAST OFF ", /* @__PURE__ */ h("span", null, "\u25B6")), images && seconds > 0 && /* @__PURE__ */ h("div", { className: "kbg-ready-count" }, /* @__PURE__ */ h("div", { className: "kbg-ready-bar" }, /* @__PURE__ */ h("div", { style: { width: `${(1 - left / seconds) * 100}%` } })), /* @__PURE__ */ h("span", null, "starting in ", Math.ceil(left))), images && seconds <= 0 && /* @__PURE__ */ h("div", { className: "kbg-ready-count" }, /* @__PURE__ */ h("span", null, "press Enter or click to start")))));
   }
 
   function makeOrder(n, shuffle) {
@@ -1743,6 +2131,9 @@
     const [pinned, setPinned] = useState(false);
     const [dialog, setDialog] = useState(null);
     const [ended, setEnded] = useState(false);
+    const [ready, setReady] = useState(false);
+    const music = musicSettings.use();
+    const midi = useMidi();
     const [meta, setMeta] = useState({});
     const [toast, setToast] = useState(null);
     const [burst, setBurst] = useState(0);
@@ -1772,6 +2163,7 @@
       busy.current = false;
       setEnded(false);
       setMeta({});
+      setReady(false);
       handy.begin();
       fetchGalleryImages(active.id).then((imgs) => {
         if (cancelled) return;
@@ -1798,7 +2190,16 @@
           const info = await loadInfo(url, faces);
           if (activeRef.current !== forGallery) return;
           setPrev(curRef.current);
-          setCur(buildSlide(++serial.current, pos, order.length, url, info, settingsStore.get()));
+          const st = settingsStore.get();
+          setCur(buildSlide(
+            ++serial.current,
+            pos,
+            order.length,
+            url,
+            info,
+            st,
+            (finishing) => secondsFor(finishing, finishing ? st.finishing.duration : st.duration)
+          ));
           loadInfo(images[order[(pos + 1) % order.length]].url, faces);
         } finally {
           busy.current = false;
@@ -1822,9 +2223,10 @@
       else step(1);
     }, [order, step]);
     const goPrev = useCallback(() => step(-1), [step]);
+    const started = ready || !settings.getReady;
     useEffect(() => {
-      if (images && order.length && !curRef.current) show(0);
-    }, [images, order, show]);
+      if (started && images && order.length && !curRef.current) show(0);
+    }, [started, images, order, show]);
     const currentImage = () => images && curRef.current && order.length ? images[order[curRef.current.pos]] : null;
     const say = (text, isError = false) => {
       setToast({ text, error: isError });
@@ -1869,7 +2271,7 @@
       clearTimeout(toastTimer.current);
     }, []);
     const gestures = useGestures({
-      enabled: settings.gestures && !!cur && dialog === null && !ended,
+      enabled: settings.gestures && started && !!cur && dialog === null && !ended,
       holdMs: settings.oHoldSeconds * 1e3,
       onO: addO,
       onRate: rate,
@@ -1877,15 +2279,34 @@
       onTap: () => uiVisible ? setUiVisible(false) : poke()
     });
     const gv = gestures.view;
-    const timerHalted = paused || dialog !== null || ended || gv.active;
-    const handyHalted = paused || dialog !== null || ended;
-    const hudVisible = !ended && (uiVisible || pinned || paused || dialog !== null);
+    const timerHalted = !started || paused || dialog !== null || ended || gv.active;
+    const handyHalted = !started || paused || dialog !== null || ended;
+    const hudVisible = started && !ended && (uiVisible || pinned || paused || dialog !== null);
+    const lockMode = music.enabled && music.source === "midi" && music.lock && midi.receiving;
     useEffect(() => {
       if (!cur || timerHalted) return;
       if (order.length < 2 && !settings.endScreen) return;
+      if (lockMode) {
+        const need = (cur.finishing ? music.finishBeats : music.beatsPerImage) * 24;
+        let n = 0;
+        const off = midiClock.onTick(() => {
+          if (++n >= need) {
+            off();
+            goNext();
+          }
+        });
+        const watchdog = window.setTimeout(() => {
+          off();
+          goNext();
+        }, cur.seconds * 1500 + 500);
+        return () => {
+          off();
+          clearTimeout(watchdog);
+        };
+      }
       const t = window.setTimeout(() => goNext(), cur.seconds * 1e3);
       return () => clearTimeout(t);
-    }, [cur, timerHalted, order, goNext, settings.endScreen]);
+    }, [cur, timerHalted, order, goNext, settings.endScreen, lockMode, music.beatsPerImage, music.finishBeats]);
     useEffect(() => {
       if (!prev) return;
       const t = window.setTimeout(() => setPrev(null), FADE_MS + 150);
@@ -1900,8 +2321,15 @@
         handy.pause();
         return;
       }
-      handy.playSlide(cur.seconds * 1e3, cur.serial, cur.finishing);
+      handy.playSlide(cur.seconds * 1e3 * (midiInCharge() ? 1.3 : 1), cur.serial, cur.finishing);
     }, [cur?.serial, handyHalted, handyCfg.enabled, gestures.endTick]);
+    useEffect(() => {
+      if (music.enabled && music.source === "midi") midiClock.enable();
+    }, [music.enabled, music.source]);
+    useEffect(() => {
+      if (!music.enabled || music.source !== "midi" || !music.transport) return;
+      return midiClock.onTransport((t) => setPaused(t === "stop"));
+    }, [music.enabled, music.source, music.transport]);
     useEffect(() => {
       rootRef.current?.requestFullscreen?.().catch(() => {
       });
@@ -1921,7 +2349,7 @@
     }, []);
     const DURATIONS2 = [3, 5, 8, 12, 20, 30];
     const act = useRef({});
-    act.current = { dialog, ended, goNext, goPrev, addO, rate, poke };
+    act.current = { dialog, ended, started, goNext, goPrev, addO, rate, poke };
     useEffect(() => {
       const onKey = (e) => {
         const a = act.current;
@@ -1931,7 +2359,7 @@
           return;
         }
         const el = e.target;
-        if (a.dialog !== null || a.ended || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (a.dialog !== null || a.ended || !a.started || e.ctrlKey || e.metaKey || e.altKey) return;
         if (["INPUT", "SELECT", "TEXTAREA", "CANVAS"].includes(el?.tagName)) return;
         const k = e.key.toLowerCase();
         if (k === "arrowright") a.goNext();
@@ -1944,7 +2372,14 @@
         else if (k === "h") setPinned((p) => !p);
         else if (k === "s") setDialog("look");
         else if (k === "?") setDialog("keys");
-        else if (k === "d") handySettings.patch({ enabled: !handySettings.get().enabled });
+        else if (k === "t") {
+          if (midiInCharge()) say("The MIDI clock sets the tempo");
+          else {
+            const b = tapTempo();
+            if (!musicSettings.get().enabled) musicSettings.patch({ enabled: true, source: "tap" });
+            say(b ? `${b} BPM` : "Tap again\u2026");
+          }
+        } else if (k === "d") handySettings.patch({ enabled: !handySettings.get().enabled });
         else if (k === "+" || k === "=" || k === "-") {
           const cur2 = settingsStore.get().duration;
           const i = DURATIONS2.indexOf(cur2);
@@ -2003,7 +2438,7 @@
       "div",
       {
         ref: rootRef,
-        className: "kbg-overlay" + (hudVisible ? " kbg-ui" : "") + (gv.active ? " kbg-dragging" : "") + (ended ? " kbg-ended" : ""),
+        className: "kbg-overlay" + (hudVisible ? " kbg-ui" : "") + (gv.active ? " kbg-dragging" : "") + (ended || !started ? " kbg-ended" : ""),
         onPointerDown: gestures.handlers.onPointerDown,
         onPointerMove: (e) => {
           if (!gestures.handlers.onPointerMove(e)) hover(e);
@@ -2012,7 +2447,7 @@
         onPointerCancel: gestures.handlers.onPointerCancel
       },
       slides.map((s) => /* @__PURE__ */ h(SlideView, { key: s.serial, slide: s, leaving: !cur || s.serial !== cur.serial, settings, paused: timerHalted })),
-      !cur && !error && /* @__PURE__ */ h("div", { className: "kbg-msg" }, "Loading\u2026"),
+      started && !cur && !error && /* @__PURE__ */ h("div", { className: "kbg-msg" }, "Loading\u2026"),
       error && /* @__PURE__ */ h("div", { className: "kbg-msg" }, error),
       /* @__PURE__ */ h(OBurst, { serial: burst, slide: cur }),
       gv.oProgress !== null && /* @__PURE__ */ h(ChampagneBar, { progress: gv.oProgress, done: gv.oDone }),
@@ -2044,8 +2479,9 @@
         },
         /* @__PURE__ */ h("span", { className: "kbg-dot kbg-dot-" + dots[handyDot] }),
         "Handy"
-      ), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Settings (S) - keys: ?", onClick: () => setDialog("look") }, "\u2699")),
+      ), music.enabled && /* @__PURE__ */ h("button", { className: "kbg-btn kbg-btn-wide", title: "Music tempo (tap it with T)", onClick: () => setDialog("music") }, /* @__PURE__ */ h("span", { className: "kbg-dot kbg-dot-" + (music.source === "midi" ? midi.receiving ? "green" : "orange" : "green") }), "\u266A ", Math.round(currentBpm())), /* @__PURE__ */ h("button", { className: "kbg-btn", title: "Settings (S) - keys: ?", onClick: () => setDialog("look") }, "\u2699")),
       handyCfg.enabled && handyState.status === "error" && /* @__PURE__ */ h("div", { className: "kbg-handy-err", onClick: () => setDialog("handy") }, "Handy: ", handyState.message, " (click for settings)"),
+      !started && !error && /* @__PURE__ */ h(GetReady, { key: active.id, gallery: active, images, seconds: settings.getReadySeconds, onStart: () => setReady(true) }),
       ended && /* @__PURE__ */ h(
         NextShow,
         {

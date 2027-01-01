@@ -268,3 +268,14 @@ export async function incrementImageO(id: string): Promise<number> {
     }
   }
 }
+
+/* ------------------------------- Get ready page ------------------------------- */
+
+/** The performers of one gallery, with the fields the "Get ready" page shows. */
+export async function fetchGalleryPeople(id: string): Promise<Performer[]> {
+  const d = await gql<{ findGallery: { performers: Performer[] } | null }>(
+    `query KbgPeople($id: ID!) { findGallery(id: $id) { performers { id name image_path gender country } } }`,
+    { id }
+  );
+  return d.findGallery?.performers ?? [];
+}
